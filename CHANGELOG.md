@@ -7,6 +7,15 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **`AsyncGlpiAPI.upload_document()` and `AsyncGlpiAPI.get_glpi_config()`**,
+  matching the sync client.
+
+---
+
 ## [2.0.3] – 2026-12-29
 
 ### Fixed

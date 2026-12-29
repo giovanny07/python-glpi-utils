@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from glpi_utils import AsyncGlpiAPI, GlpiAPI, GlpiAPIError, GlpiNotFoundError
@@ -105,6 +107,21 @@ def test_partial_bulk_create_reports_saved_ids(legacy: GlpiAPI, run_id: str) -> 
         assert [bool(r["id"]) for r in ctx.value.results] == [True, False]
     finally:
         legacy.ticket.delete({"id": tid}, force_purge=True)
+
+
+async def test_async_upload_document(legacy: GlpiAPI, run_id: str, tmp_path) -> None:
+    path = tmp_path / "ñ async file.txt"
+    path.write_text(run_id)
+    async with AsyncGlpiAPI(url=URL) as api:
+        await api.login(username=USER, password=PASSWORD)
+        assert await api.get_glpi_config() == legacy.get_glpi_config()
+        did = (await api.upload_document(str(path), f"it-async-{run_id}"))["id"]
+    try:
+        doc = legacy.document.get(did)
+        assert doc["filename"] == path.name
+        assert doc["sha1sum"] == hashlib.sha1(path.read_bytes()).hexdigest()
+    finally:
+        legacy.document.delete({"id": did}, force_purge=True)
 
 
 async def test_large_bulk_create_returns_every_id(legacy: GlpiAPI, run_id: str) -> None:
