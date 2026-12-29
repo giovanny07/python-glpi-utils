@@ -73,6 +73,7 @@ import requests
 from requests import Session
 
 from ._resource import AsyncItemProxy, ItemProxy
+from .aio import _network_errors, _read_body
 from .api import _ITEMTYPE_MAP, DEFAULT_PAGE_SIZE, _boolify_params, _parse_content_range
 from .exceptions import GlpiAPIError, GlpiAuthError, GlpiConnectionError, GlpiNotFoundError, GlpiPermissionError
 from .logger import EmptyHandler, SensitiveFilter
@@ -263,9 +264,31 @@ class _TokenStore:
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+def _sync_body(resp: requests.Response) -> Any:
+    """Return the decoded JSON body, the raw text when it is not JSON, or ``None``."""
+    if resp.status_code == 204 or not resp.content:
+        return None
+    try:
+        return resp.json()
+    except ValueError:
+        return resp.text
+
+
+def _token_error(status: int, body: Any) -> GlpiAuthError:
+    """Build the error for a token response without an access token."""
+    if not isinstance(body, dict):
+        body = {"error_description": str(body or "")}
+    error = body.get("error", str(status))
+    return GlpiAuthError(
+        f"OAuth2 token request failed ({error}): {body.get('error_description') or body}",
+        status_code=status,
+        error_code=error,
+    )
+
+
 def _raise_for_oauth_error(status: int, body: Any, text: str = "") -> None:
     """Raise an appropriate exception based on HTTP status and body."""
-    if status in (200, 201, 206):
+    if status in (200, 201, 202, 204, 206):
         return
 
     if isinstance(body, dict):
@@ -275,6 +298,7 @@ def _raise_for_oauth_error(status: int, body: Any, text: str = "") -> None:
         error_code, message = str(body[0]), str(body[1])
     else:
         error_code, message = str(status), text
+    message = message or f"HTTP {status} with an empty body"
 
     if status == 401:
         raise GlpiAuthError(message, status_code=status, error_code=error_code)
@@ -488,17 +512,12 @@ class GlpiOAuthClient:
         except requests.exceptions.Timeout as exc:
             raise GlpiConnectionError(f"Token request timed out: {exc}") from exc
 
-        body = resp.json()
-        if resp.status_code not in (200, 201) or "access_token" not in body:
-            error = body.get("error", str(resp.status_code))
-            desc  = body.get("error_description", resp.text)
-            raise GlpiAuthError(
-                f"OAuth2 token request failed ({error}): {desc}",
-                status_code=resp.status_code,
-                error_code=error,
-            )
+        body = _sync_body(resp)
+        if resp.status_code not in (200, 201) or not isinstance(body, dict) or "access_token" not in body:
+            raise _token_error(resp.status_code, body)
 
         self._token.store(body["access_token"], int(body.get("expires_in", 3600)))
+        self._username, self._password = username, password  # reused by token refresh
         log.debug("OAuth2 token obtained (expires_in=%s).", body.get("expires_in"))
 
     def _ensure_token(
@@ -554,14 +573,7 @@ class GlpiOAuthClient:
 
         log.debug("Response %s from %s", resp.status_code, url)
 
-        if resp.status_code == 204 or not resp.content:
-            return None, dict(resp.headers)
-
-        try:
-            body = resp.json()
-        except Exception:
-            body = resp.text
-
+        body = _sync_body(resp)
         _raise_for_oauth_error(resp.status_code, body, resp.text)
         return body, dict(resp.headers)
 
@@ -601,7 +613,7 @@ class GlpiOAuthClient:
             )
         except requests.exceptions.RequestException as exc:
             raise GlpiConnectionError(f"Cannot reach GLPI at {self._url}: {exc}") from exc
-        body = resp.json()
+        body = _sync_body(resp)
         _raise_for_oauth_error(resp.status_code, body, resp.text)
         return list(body.get("api_versions", []))
 
@@ -691,10 +703,15 @@ class GlpiOAuthClient:
         force_purge: bool = False,
         history: bool = True,
     ) -> list[Any]:
-        """Delete one item; the dict must contain an ``"id"`` key. A list raises ``ValueError``."""
+        """Delete one item; the dict must contain an ``"id"`` key. A list raises ``ValueError``.
+
+        ``force_purge`` bypasses the trash. ``history`` has no equivalent in
+        the HL API and is ignored.
+        """
         # HL API v2: DELETE /{route}/{id}
         _require_single_item(input_data, needs_id=True)
-        return self._request("DELETE", f"{_hl_route(itemtype)}/{input_data['id']}")
+        params = {"force": "true"} if force_purge else None
+        return self._request("DELETE", f"{_hl_route(itemtype)}/{input_data['id']}", params=params)
 
     def get_sub_items(
         self, itemtype: str, item_id: int, sub_itemtype: str, **kwargs: Any
@@ -907,23 +924,16 @@ class AsyncGlpiOAuthClient:
         http = self._get_http()
         timeout = aiohttp.ClientTimeout(total=self._timeout)
 
-        try:
+        with _network_errors(self._url):
             async with http.post(
                 self._token_url, data=payload, timeout=timeout
             ) as resp:
-                body = await resp.json(content_type=None)
-                if resp.status not in (200, 201) or "access_token" not in body:
-                    error = body.get("error", str(resp.status))
-                    desc  = body.get("error_description", "")
-                    raise GlpiAuthError(
-                        f"OAuth2 token request failed ({error}): {desc}",
-                        status_code=resp.status,
-                        error_code=error,
-                    )
+                body = await _read_body(resp)
+                if resp.status not in (200, 201) or not isinstance(body, dict) or "access_token" not in body:
+                    raise _token_error(resp.status, body)
                 self._token.store(body["access_token"], int(body.get("expires_in", 3600)))
+                self._username, self._password = username, password  # reused by token refresh
                 log.debug("Async OAuth2 token obtained.")
-        except aiohttp.ClientConnectorError as exc:
-            raise GlpiConnectionError(f"Cannot reach GLPI at {self._url}: {exc}") from exc
 
     async def _ensure_token(self) -> None:
         if not self._token.is_valid():
@@ -951,7 +961,7 @@ class AsyncGlpiOAuthClient:
         http = self._get_http()
         timeout = aiohttp.ClientTimeout(total=self._timeout)
 
-        try:
+        with _network_errors(self._url):
             async with http.request(
                 method, url,
                 headers=self._auth_headers(with_content_type=json is not None),
@@ -959,16 +969,9 @@ class AsyncGlpiOAuthClient:
                 json=json,
                 timeout=timeout,
             ) as resp:
-                resp_headers = dict(resp.headers)
-                if resp.status == 204 or resp.content_length == 0:
-                    return None, resp_headers
-                body = await resp.json(content_type=None)
-                _raise_for_oauth_error(resp.status, body, "")
-                return body, resp_headers
-        except aiohttp.ClientConnectorError as exc:
-            raise GlpiConnectionError(f"Cannot reach GLPI at {self._url}: {exc}") from exc
-        except aiohttp.ServerTimeoutError as exc:
-            raise GlpiConnectionError(f"Request timed out: {exc}") from exc
+                body = None if resp.status == 204 else await _read_body(resp)
+                _raise_for_oauth_error(resp.status, body, str(body or ""))
+                return body, dict(resp.headers)
 
     # ------------------------------------------------------------------
     # CRUD + pagination  (mirrors GlpiOAuthClient)
@@ -1030,7 +1033,8 @@ class AsyncGlpiOAuthClient:
         self, itemtype: str, input_data: Any, force_purge: bool = False, history: bool = True
     ) -> list[Any]:
         _require_single_item(input_data, needs_id=True)
-        return await self._request("DELETE", f"{_hl_route(itemtype)}/{input_data['id']}")
+        params = {"force": "true"} if force_purge else None
+        return await self._request("DELETE", f"{_hl_route(itemtype)}/{input_data['id']}", params=params)
 
     async def get_sub_items(self, itemtype: str, item_id: int, sub_itemtype: str, **kwargs: Any) -> list[Any]:
         path = f"{_hl_route(itemtype)}/{item_id}/{_hl_subitem_route(sub_itemtype)}"
@@ -1062,14 +1066,12 @@ class AsyncGlpiOAuthClient:
 
         await self._ensure_token()
         http = self._get_http()
-        try:
+        with _network_errors(self._url):
             async with http.get(
                 f"{self._url}/api.php/",
                 headers=self._auth_headers(),
                 timeout=aiohttp.ClientTimeout(total=self._timeout),
             ) as resp:
-                body = await resp.json(content_type=None)
-                _raise_for_oauth_error(resp.status, body, "")
+                body = await _read_body(resp)
+                _raise_for_oauth_error(resp.status, body, str(body or ""))
                 return list(body.get("api_versions", []))
-        except aiohttp.ClientConnectorError as exc:
-            raise GlpiConnectionError(f"Cannot reach GLPI at {self._url}: {exc}") from exc

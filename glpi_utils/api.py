@@ -86,13 +86,15 @@ def _raise_for_glpi_error(response: Response) -> None:
     """Inspect a GLPI API response and raise an appropriate exception."""
     status = response.status_code
 
-    if status in (200, 201, 206):
+    if status in (200, 201, 202, 204, 206):
         return
 
+    results = None
     try:
         body = response.json()
         if isinstance(body, list) and len(body) >= 2:
             error_code, message = str(body[0]), str(body[1])
+            results = body[1] if isinstance(body[1], list) else None
         elif isinstance(body, dict):
             error_code = body.get("error", str(status))
             message = body.get("message", response.text)
@@ -100,6 +102,7 @@ def _raise_for_glpi_error(response: Response) -> None:
             error_code, message = str(status), response.text
     except Exception:
         error_code, message = str(status), response.text
+    message = message or f"HTTP {status} with an empty body"
 
     log.debug("GLPI API error %s – %s: %s", status, error_code, message)
 
@@ -110,7 +113,7 @@ def _raise_for_glpi_error(response: Response) -> None:
     if status == 404:
         raise GlpiNotFoundError(message, status_code=status, error_code=error_code)
 
-    raise GlpiAPIError(message, status_code=status, error_code=error_code)
+    raise GlpiAPIError(message, status_code=status, error_code=error_code, results=results)
 
 
 def _flatten_search_params(params: dict[str, Any]) -> dict[str, Any]:
@@ -140,8 +143,18 @@ def _flatten_search_params(params: dict[str, Any]) -> dict[str, Any]:
 
 
 def _boolify_params(params: dict[str, Any]) -> dict[str, Any]:
-    """Convert Python ``bool`` values to GLPI-expected ``0``/``1`` integers."""
-    return {k: int(v) if isinstance(v, bool) else v for k, v in params.items()}
+    """Convert ``bool`` values to ``0``/``1`` and dicts to PHP bracket notation.
+
+    ``searchText={"name": "x"}`` becomes ``searchText[name]=x``; HTTP clients
+    would send only the keys and GLPI would return every item unfiltered.
+    """
+    flat: dict[str, Any] = {}
+    for key, value in params.items():
+        if isinstance(value, dict):
+            flat.update({f"{key}[{sub_key}]": v for sub_key, v in value.items()})
+        else:
+            flat[key] = value
+    return {k: int(v) if isinstance(v, bool) else v for k, v in flat.items()}
 
 
 #: Sub-itemtypes linked to any ITIL object through ``itemtype`` + ``items_id``.
@@ -323,6 +336,19 @@ class GlpiAPI:
         params: Optional[dict[str, Any]] = None,
         json: Any = None,
     ) -> Any:
+        body, _ = self._request_with_headers(method, path, headers=headers, params=params, json=json)
+        return body
+
+    def _request_with_headers(
+        self,
+        method: str,
+        path: str,
+        *,
+        headers: Optional[dict[str, Any]] = None,
+        params: Optional[dict[str, Any]] = None,
+        json: Any = None,
+    ) -> tuple[Any, Any]:
+        """Like ``_request`` but returns ``(body, response_headers)``."""
         url = f"{self._base_url}/{path.lstrip('/')}"
         merged = {**self._default_headers(), **(headers or {})}
 
@@ -344,46 +370,9 @@ class GlpiAPI:
 
         log.debug("Response %s from %s", response.status_code, url)
 
-        if response.status_code == 204 or not response.content:
-            return None
-
         _raise_for_glpi_error(response)
-        return response.json()
-
-    def _request_with_headers(
-        self,
-        method: str,
-        path: str,
-        *,
-        params: Optional[dict[str, Any]] = None,
-        json: Any = None,
-    ) -> tuple[Any, Any]:
-        """Like ``_request`` but returns ``(body, response_headers)``."""
-        url = f"{self._base_url}/{path.lstrip('/')}"
-        merged = self._default_headers()
-
-        log.debug("%s %s  params=%s", method.upper(), url, params)
-
-        try:
-            response = self._http.request(
-                method, url,
-                headers=merged,
-                params=params,
-                json=json,
-                verify=self._verify_ssl,
-                timeout=self._timeout,
-            )
-        except requests.exceptions.ConnectionError as exc:
-            raise GlpiConnectionError(f"Cannot reach GLPI at {self._url}: {exc}") from exc
-        except requests.exceptions.Timeout as exc:
-            raise GlpiConnectionError(f"Request timed out after {self._timeout}s: {exc}") from exc
-
-        log.debug("Response %s from %s", response.status_code, url)
-
         if response.status_code == 204 or not response.content:
             return None, response.headers
-
-        _raise_for_glpi_error(response)
         return response.json(), response.headers
 
     # ------------------------------------------------------------------
@@ -595,44 +584,7 @@ class GlpiAPI:
             # Via the fluent proxy
             computers = api.computer.get_all_pages(expand_dropdowns=True)
         """
-        params = _boolify_params(kwargs)
-        results: list[Any] = []
-        start = 0
-
-        while True:
-            end = start + page_size - 1
-            params["range"] = f"{start}-{end}"
-
-            page_items, resp_headers = self._request_with_headers(
-                "GET", itemtype, params=params
-            )
-
-            if not page_items:
-                break
-
-            results.extend(page_items)
-
-            total = _parse_content_range(
-                resp_headers.get("Content-Range", "")
-            )
-
-            log.debug(
-                "Paginating %s: fetched %d/%s items (range %s-%s)",
-                itemtype, len(results), total or "?", start, end,
-            )
-
-            # Stop if we know the grand total and have reached it
-            if total is not None and len(results) >= total:
-                break
-
-            # Stop if GLPI returned fewer items than requested
-            # (last partial page — no Content-Range header on some versions)
-            if len(page_items) < page_size:
-                break
-
-            start += page_size
-
-        return results
+        return [item for page in self.iter_pages(itemtype, page_size=page_size, **kwargs) for item in page]
 
     def iter_pages(
         self,

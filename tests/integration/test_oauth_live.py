@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
+from glpi_utils import GlpiNotFoundError
 from glpi_utils.oauth import AsyncGlpiOAuthClient, GlpiOAuthClient
 
 from .conftest import PASSWORD, URL, USER
@@ -44,7 +47,9 @@ def test_ticket_lifecycle(oauth: GlpiOAuthClient, run_id: str) -> None:
         assert len(oauth.get_sub_items("Ticket", tid, "ITILFollowup")) == 1
         assert [t["id"] for t in oauth.search("Ticket", filter=f"name=={name}-upd")] == [tid]
     finally:
-        oauth.delete_item("Ticket", {"id": tid})
+        oauth.delete_item("Ticket", {"id": tid}, force_purge=True)
+    with pytest.raises(GlpiNotFoundError):  # purged, not in the trash
+        oauth.get_item("Ticket", tid)
 
 
 def test_software_license_route(oauth: GlpiOAuthClient) -> None:

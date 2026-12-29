@@ -15,7 +15,7 @@ Exception hierarchy for python-glpi-utils.
     └── GlpiConnectionError     ← network / transport error
 """
 
-from typing import Optional
+from typing import Any, Optional
 
 
 class GlpiError(Exception):
@@ -37,6 +37,10 @@ class GlpiAPIError(GlpiError):
         GLPI error identifier (e.g. ``"ERROR_SESSION_TOKEN_INVALID"``).
     message : str
         Human-readable error message.
+    results : list or None
+        Per-item results of a legacy bulk call that failed in full or in part
+        (HTTP 207). A create returns one ``{"id": ..., "message": ...}`` per input,
+        in order, with ``id`` ``False`` for the refused ones.
     """
 
     def __init__(
@@ -44,11 +48,13 @@ class GlpiAPIError(GlpiError):
         message: str,
         status_code: Optional[int] = None,
         error_code: Optional[str] = None,
+        results: Optional[list[Any]] = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.error_code = error_code
         self.message = message
+        self.results = results
 
     def __repr__(self) -> str:
         return (

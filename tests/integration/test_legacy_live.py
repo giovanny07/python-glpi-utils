@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from glpi_utils import AsyncGlpiAPI, GlpiAPI, GlpiNotFoundError
+from glpi_utils import AsyncGlpiAPI, GlpiAPI, GlpiAPIError, GlpiNotFoundError
 
 from .conftest import PASSWORD, URL, USER
 
@@ -52,6 +52,30 @@ def test_ticket_lifecycle_with_sub_items(legacy: GlpiAPI, run_id: str) -> None:
         legacy.ticket.delete({"id": tid}, force_purge=True)
     with pytest.raises(GlpiNotFoundError):
         legacy.ticket.get(tid)
+
+
+def test_search_text_filters(legacy: GlpiAPI, many_locations: int, run_id: str) -> None:
+    lid = legacy.location.create({"name": f"st-{run_id}"})["id"]
+    try:
+        found = legacy.location.get_all_pages(searchText={"name": f"st-{run_id}"})
+        assert [i["id"] for i in found] == [lid]
+    finally:
+        legacy.location.delete({"id": lid}, force_purge=True)
+
+
+def test_partial_bulk_create_reports_saved_ids(legacy: GlpiAPI, run_id: str) -> None:
+    # GLPI refuses a followup whose parent does not exist.
+    tid = legacy.ticket.create({"name": f"it-partial-{run_id}", "content": "x"})["id"]
+    try:
+        with pytest.raises(GlpiAPIError) as ctx:
+            legacy.followup.create([
+                {"itemtype": "Ticket", "items_id": tid, "content": "ok"},
+                {"itemtype": "Ticket", "items_id": 99999999, "content": "refused"},
+            ])
+        assert ctx.value.status_code == 207
+        assert [bool(r["id"]) for r in ctx.value.results] == [True, False]
+    finally:
+        legacy.ticket.delete({"id": tid}, force_purge=True)
 
 
 async def test_async_client(many_locations: int, glpi_version) -> None:

@@ -56,6 +56,21 @@ except GlpiAPIError as e:
     print(str(e))          # str  — human-readable message
 ```
 
+### Partial bulk failures
+
+When only some items of a legacy bulk call succeed, GLPI answers HTTP 207 and
+the client raises `GlpiAPIError`. `e.results` holds the per-item results, so you
+can retry only what failed:
+
+```python
+try:
+    api.ticket.create(tickets)
+except GlpiAPIError as e:
+    if e.status_code != 207:
+        raise
+    failed = [t for t, r in zip(tickets, e.results) if not r["id"]]
+```
+
 ---
 
 ## Session expiry

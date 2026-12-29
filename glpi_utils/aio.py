@@ -17,10 +17,13 @@ Requires the optional ``aiohttp`` dependency::
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from base64 import b64encode
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any, Optional
 
 from ._resource import AsyncItemProxy
@@ -40,6 +43,27 @@ from .version import GLPIVersion
 log = logging.getLogger(__name__)
 log.addHandler(EmptyHandler())
 log.addFilter(SensitiveFilter())
+
+
+@contextmanager
+def _network_errors(url: str) -> Iterator[None]:
+    """Turn aiohttp transport errors and timeouts into ``GlpiConnectionError``."""
+    import aiohttp
+
+    try:
+        yield
+    except asyncio.TimeoutError as exc:
+        raise GlpiConnectionError(f"Request to {url} timed out: {exc}") from exc
+    except aiohttp.ClientConnectionError as exc:
+        raise GlpiConnectionError(f"Cannot reach GLPI at {url}: {exc}") from exc
+
+
+async def _read_body(response: Any) -> Any:
+    """Return the decoded JSON body, or the raw text when it is not JSON."""
+    try:
+        return await response.json(content_type=None)
+    except ValueError:
+        return await response.text(errors="replace")
 
 
 class AsyncGlpiAPI:
@@ -206,7 +230,7 @@ class AsyncGlpiAPI:
         http = self._get_http()
         timeout = aiohttp.ClientTimeout(total=self._timeout)
 
-        try:
+        with _network_errors(self._url):
             async with http.request(
                 method, url,
                 headers=merged_headers,
@@ -214,31 +238,16 @@ class AsyncGlpiAPI:
                 json=json,
                 timeout=timeout,
             ) as response:
-                status = response.status
                 resp_headers = dict(response.headers)
-                log.debug("Response %s from %s", status, url)
+                log.debug("Response %s from %s", response.status, url)
 
-                if status == 204 or response.content_length == 0:
-                    return None, resp_headers
-
-                body = await response.json(content_type=None)
-
-                class _FakeResponse:
-                    status_code = status
-                    content = True
-
-                    def json(self_) -> Any:
-                        return body
-
-                    text = str(body)
-
-                _raise_for_glpi_error(_FakeResponse())  # type: ignore[arg-type]
+                body = None if response.status == 204 else await _read_body(response)
+                _raise_for_glpi_error(SimpleNamespace(  # type: ignore[arg-type]
+                    status_code=response.status,
+                    json=lambda: body,
+                    text="" if body is None else str(body),
+                ))
                 return body, resp_headers
-
-        except aiohttp.ClientConnectorError as exc:
-            raise GlpiConnectionError(f"Cannot reach GLPI at {self._url}: {exc}") from exc
-        except aiohttp.ServerTimeoutError as exc:
-            raise GlpiConnectionError(f"Request timed out: {exc}") from exc
 
     # ------------------------------------------------------------------
     # Authentication
