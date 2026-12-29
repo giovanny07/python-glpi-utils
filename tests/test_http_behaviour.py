@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2025-2026 Giovanny Rodriguez, Imagunet
+"""Failure handling and query encoding of the four clients against a local HTTP server."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+
+from glpi_utils import (
+    AsyncGlpiAPI,
+    AsyncGlpiOAuthClient,
+    GlpiAPI,
+    GlpiAPIError,
+    GlpiAuthError,
+    GlpiConnectionError,
+    GlpiOAuthClient,
+)
+
+PARTIAL = [{"id": 7, "message": "added"}, {"id": False, "message": "refused"}]
+
+
+class _Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args) -> None:
+        pass
+
+    def _reply(self) -> None:
+        length = int(self.headers.get("Content-Length") or 0)
+        sent = self.rfile.read(length).decode()
+        self.server.seen.append((self.command, self.path, sent))
+        status, body = 200, b"[]"
+        if self.path.endswith("/token"):
+            status, body = self.server.token_reply
+        elif "Empty500" in self.path:
+            status, body = 500, b""
+        elif "Html502" in self.path:
+            status, body = 502, b"<html>bad gateway</html>"
+        elif "Drop" in self.path:
+            self.close_connection = True
+            return
+        elif "Slow" in self.path:
+            time.sleep(0.6)
+        elif "Partial" in self.path:
+            status, body = 207, json.dumps(["ERROR_GLPI_PARTIAL_ADD", PARTIAL]).encode()
+        try:
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            pass  # the client already timed out
+
+    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = _reply
+
+
+@pytest.fixture
+def server():
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    srv.seen = []
+    srv.token_reply = (200, b'{"access_token": "tok", "expires_in": 3600}')
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
+    yield srv
+    srv.shutdown()
+    srv.server_close()
+
+
+CLIENTS = [GlpiAPI, AsyncGlpiAPI, GlpiOAuthClient, AsyncGlpiOAuthClient]
+LEGACY = CLIENTS[:2]
+OAUTH = CLIENTS[2:]
+
+
+def call(cls, server, method, *args, **kwargs):
+    """Call one client method, sync or async, and return its result."""
+    api = cls(url=f"http://127.0.0.1:{server.server_port}", timeout=0.2)
+    if cls in OAUTH:
+        api._client_id, api._client_secret = "app", "s"
+        api._token.store("tok", 3600)
+    if cls in (GlpiAPI, GlpiOAuthClient):
+        return getattr(api, method)(*args, **kwargs)
+
+    async def run():
+        async with api:
+            return await getattr(api, method)(*args, **kwargs)
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("cls", CLIENTS)
+@pytest.mark.parametrize("itemtype, status", [("Empty500", 500), ("Html502", 502)])
+def test_server_error_without_json_raises(server, cls, itemtype, status):
+    with pytest.raises(GlpiAPIError) as ctx:
+        call(cls, server, "create_item", itemtype, {"name": "x"})
+    assert ctx.value.status_code == status
+    assert ctx.value.message
+
+
+@pytest.mark.parametrize("cls", CLIENTS)
+@pytest.mark.parametrize("itemtype", ["Slow", "Drop"])
+def test_network_failure_raises_connection_error(server, cls, itemtype):
+    with pytest.raises(GlpiConnectionError):
+        call(cls, server, "get_item", itemtype, 1)
+
+
+@pytest.mark.parametrize("cls", OAUTH)
+@pytest.mark.parametrize("reply", [
+    (502, b"<html>bad gateway</html>"),
+    (500, b""),
+    (400, b'{"title": "Bad request"}'),
+])
+def test_token_endpoint_without_json_raises_auth_error(server, cls, reply):
+    server.token_reply = reply
+    with pytest.raises(GlpiAuthError) as ctx:
+        call(cls, server, "authenticate")
+    assert ctx.value.status_code == reply[0]
+    if b"title" in reply[1]:
+        assert "Bad request" in ctx.value.message
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_partial_bulk_keeps_per_item_results(server, cls):
+    with pytest.raises(GlpiAPIError) as ctx:
+        call(cls, server, "create_item", "Partial", [{"name": "a"}, {"name": "b"}])
+    assert ctx.value.status_code == 207
+    assert ctx.value.error_code == "ERROR_GLPI_PARTIAL_ADD"
+    assert ctx.value.results == PARTIAL
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+@pytest.mark.parametrize("method, args", [
+    ("get_all_items", ("Ticket",)),
+    ("get_all_pages", ("Ticket",)),
+    ("get_sub_items", ("Ticket", 1, "TicketTask")),
+])
+def test_search_text_is_sent_in_bracket_notation(server, cls, method, args):
+    call(cls, server, method, *args, searchText={"name": "srv", "is_active": True})
+    query = parse_qs(urlsplit(server.seen[-1][1]).query)
+    assert query["searchText[name]"] == ["srv"]
+    assert query["searchText[is_active]"] == ["1"]
+    assert "searchText" not in query
+
+
+@pytest.mark.parametrize("cls", OAUTH)
+@pytest.mark.parametrize("force, query", [(True, "force=true"), (False, "")])
+def test_oauth_delete_force_purge(server, cls, force, query):
+    call(cls, server, "delete_item", "Ticket", {"id": 5}, force_purge=force)
+    method, path, _ = server.seen[-1]
+    assert method == "DELETE"
+    assert urlsplit(path).query == query
+
+
+@pytest.mark.parametrize("cls", OAUTH)
+def test_refresh_reuses_credentials_given_to_authenticate(server, cls):
+    # Tokens that expire at once force a refresh on the next request.
+    server.token_reply = (200, b'{"access_token": "tok", "expires_in": 0}')
+    api = cls(url=f"http://127.0.0.1:{server.server_port}", client_id="app", client_secret="s")
+    if cls is GlpiOAuthClient:
+        api.authenticate("user", "pass")
+        api.get_item("Ticket", 1)
+        api.close()
+    else:
+        async def run():
+            async with api:
+                await api.authenticate("user", "pass")
+                await api.get_item("Ticket", 1)
+
+        asyncio.run(run())
+    tokens = [parse_qs(sent) for _, path, sent in server.seen if path.endswith("/token")]
+    assert [t["grant_type"] for t in tokens] == [["password"], ["password"]]
+    assert tokens[1]["username"] == ["user"]

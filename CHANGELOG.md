@@ -19,6 +19,26 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   `update_item` and `delete_item` failed with a misleading 404. An item without
   `"id"` in `update_item` / `delete_item` now also raises `ValueError` instead
   of that 404. Bulk operations still work on the legacy clients.
+- **`searchText={...}` filters again on the legacy clients.** The dict was not
+  encoded as `searchText[field]=value`: the sync client returned every item
+  unfiltered and the async client raised `TypeError`.
+- **`force_purge=True` purges on the OAuth2 clients** (`?force=true`). It was
+  ignored and the item stayed in the trash.
+- **An HTTP error with an empty body raises `GlpiAPIError`** instead of
+  returning `None` as if the call had succeeded (all clients).
+- **Token refresh reuses the credentials passed to `authenticate(username,
+  password)`.** The refresh fell back to `client_credentials`, and the next
+  request failed with 401.
+- **Async clients raise `GlpiConnectionError` on timeouts and dropped
+  connections, and `GlpiAPIError` on non-JSON error pages** (for example a 502
+  from a proxy), like the sync clients. `TimeoutError` and `JSONDecodeError`
+  used to leak. A non-JSON or empty reply from the token endpoint raises
+  `GlpiAuthError` in both OAuth2 clients.
+
+### Added
+
+- **`GlpiAPIError.results`**: per-item results of a legacy bulk call that
+  failed in full or in part (HTTP 207), so the items already saved are known.
 
 ---
 
