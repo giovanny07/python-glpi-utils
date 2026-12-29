@@ -7,6 +7,29 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **`download_document(document_id, path)` on the four clients.** It streams
+  the file to disk and replaces an existing file only when the download
+  completes.
+
+### Fixed
+
+- **A binary answer raises `GlpiAPIError`** instead of being returned as
+  damaged text by the OAuth2 clients. CSV and XML are still returned as text.
+- **A successful answer that is not JSON (for example the HTML page of a login
+  portal) raises `GlpiAPIError` on the legacy clients.** The sync client leaked
+  `JSONDecodeError` and the async client returned the page as text.
+
+### Changed
+
+- **Stability plan.** 2.1.0 and 2.2.0 add features and stay Beta; the library
+  becomes stable in 2.3.0, under the same conditions as before.
+
+---
+
 ## [2.0.4] – 2026-12-29
 
 ### Added
