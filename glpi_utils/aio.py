@@ -347,7 +347,7 @@ class AsyncGlpiAPI:
     async def set_active_entity(self, entity_id: int, is_recursive: bool = False) -> None:
         await self._request(
             "POST", "changeActiveEntities",
-            json={"entities_id": entity_id, "is_recursive": int(is_recursive)},
+            json={"entities_id": entity_id, "is_recursive": is_recursive},  # GLPI refuses 0/1 here
         )
 
     async def get_full_session(self) -> dict[str, Any]:
