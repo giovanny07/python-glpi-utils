@@ -35,7 +35,7 @@ class _Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         sent = self.rfile.read(length).decode()
         self.server.seen.append((self.command, self.path, sent))
-        status, body = 200, b"[]"
+        status, body, headers = 200, b"[]", {}
         if self.path.endswith("/token"):
             status, body = self.server.token_reply
         elif "Empty500" in self.path:
@@ -49,11 +49,25 @@ class _Handler(BaseHTTPRequestHandler):
             time.sleep(0.6)
         elif "Missing" in self.path:
             status, body = 404, b'{"status": "ERROR_ITEM_NOT_FOUND", "title": "Not found", "detail": null}'
+        elif "Bulk" in self.path:
+            items = json.loads(sent)["input"]
+            if any(i["name"] == "drop" for i in items):
+                self.close_connection = True
+                return
+            results = [{"id": False if i["name"] == "bad" else i["n"], "message": ""} for i in items]
+            status, body = 201, json.dumps(results).encode()
+            if not all(r["id"] for r in results):
+                status, body = 207, json.dumps(["ERROR_GLPI_PARTIAL_ADD", results]).encode()
+            # Like GLPI: every created URL in a single header.
+            url = "https://glpi.subdomain.example.com/api.php/v1/NetworkEquipment"
+            headers["Link"] = ",".join(f"{url}/{r['id']}" for r in results)
         elif "Partial" in self.path:
             status, body = 207, json.dumps(["ERROR_GLPI_PARTIAL_ADD", PARTIAL]).encode()
         try:
             self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
+            for name, value in headers.items():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(body)
         except OSError:
@@ -224,3 +238,32 @@ def test_upload_document_network_failure_raises_connection_error(server, tmp_pat
     api = GlpiAPI(url=url or f"http://127.0.0.1:{server.server_port}/Slow", timeout=0.2)
     with pytest.raises(GlpiConnectionError):
         api.upload_document(str(path))
+
+
+def _bulk(count, **names):
+    """Build *count* items numbered from 1; ``names={"n5": "bad"}`` renames item 5."""
+    return [{"n": n, "name": names.get(f"n{n}", "ok")} for n in range(1, count + 1)]
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_large_bulk_create_returns_every_id(server, cls):
+    # In one request the Link header exceeds what aiohttp (8 KB) and
+    # http.client (64 KB) accept, after GLPI has saved the items.
+    results = call(cls, server, "create_item", "Bulk", _bulk(1500))
+    assert [r["id"] for r in results] == list(range(1, 1501))
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_large_bulk_create_reports_refused_items_and_continues(server, cls):
+    with pytest.raises(GlpiAPIError) as ctx:
+        call(cls, server, "create_item", "Bulk", _bulk(120, n5="bad"))
+    assert ctx.value.status_code == 207
+    assert len(ctx.value.results) == 120
+    assert [i for i, r in enumerate(ctx.value.results, 1) if not r["id"]] == [5]
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_interrupted_bulk_create_keeps_saved_ids(server, cls):
+    with pytest.raises(GlpiConnectionError) as ctx:
+        call(cls, server, "create_item", "Bulk", _bulk(120, n70="drop"))
+    assert [r["id"] for r in ctx.value.results] == list(range(1, 51))

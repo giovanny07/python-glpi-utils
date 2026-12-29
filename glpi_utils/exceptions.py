@@ -19,7 +19,18 @@ from typing import Any, Optional
 
 
 class GlpiError(Exception):
-    """Base exception for all glpi_utils errors."""
+    """Base exception for all glpi_utils errors.
+
+    Attributes
+    ----------
+    results : list or None
+        Per-item results of a legacy bulk call that did not complete. A create
+        returns one ``{"id": ..., "message": ...}`` per input, in order, with
+        ``id`` ``False`` for the refused ones. When a bulk create is interrupted
+        it holds the results received before the failure.
+    """
+
+    results: Optional[list[Any]] = None
 
 
 class GlpiConnectionError(GlpiError):
@@ -37,10 +48,6 @@ class GlpiAPIError(GlpiError):
         GLPI error identifier (e.g. ``"ERROR_SESSION_TOKEN_INVALID"``).
     message : str
         Human-readable error message.
-    results : list or None
-        Per-item results of a legacy bulk call that failed in full or in part
-        (HTTP 207). A create returns one ``{"id": ..., "message": ...}`` per input,
-        in order, with ``id`` ``False`` for the refused ones.
     """
 
     def __init__(

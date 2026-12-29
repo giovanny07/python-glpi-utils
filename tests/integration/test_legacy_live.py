@@ -107,6 +107,17 @@ def test_partial_bulk_create_reports_saved_ids(legacy: GlpiAPI, run_id: str) -> 
         legacy.ticket.delete({"id": tid}, force_purge=True)
 
 
+async def test_large_bulk_create_returns_every_id(legacy: GlpiAPI, run_id: str) -> None:
+    # 300 URLs in one Link header are more than aiohttp accepts.
+    async with AsyncGlpiAPI(url=URL) as api:
+        await api.login(username=USER, password=PASSWORD)
+        created = await api.item("Budget").create([{"name": f"it-bulk-{run_id}-{i}"} for i in range(300)])
+    try:
+        assert len({r["id"] for r in created}) == 300
+    finally:
+        legacy.item("Budget").delete([{"id": r["id"]} for r in created], force_purge=True)
+
+
 async def test_async_client(many_locations: int, glpi_version) -> None:
     async with AsyncGlpiAPI(url=URL) as api:
         await api.login(username=USER, password=PASSWORD)

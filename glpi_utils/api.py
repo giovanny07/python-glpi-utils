@@ -30,6 +30,7 @@ from .exceptions import (
     GlpiAPIError,
     GlpiAuthError,
     GlpiConnectionError,
+    GlpiError,
     GlpiNotFoundError,
     GlpiPermissionError,
 )
@@ -182,6 +183,37 @@ def _with_parent_link(itemtype: str, item_id: int, sub_itemtype: str, input_data
     elif sub_itemtype.startswith(itemtype) and sub_itemtype[len(itemtype):] in _FOREIGN_KEY_SUFFIXES:
         data.setdefault(f"{itemtype.lower()}s_id", item_id)
     return data
+
+
+#: Items per request of a bulk create. GLPI returns every created URL in one
+#: ``Link`` header; aiohttp refuses headers over 8 KB and http.client over
+#: 64 KB, once the items are already saved.
+_CREATE_CHUNK = 50
+
+
+def _create_chunks(input_data: Any) -> list[Any]:
+    """Split a long list of items to create; anything else is a single chunk."""
+    if not isinstance(input_data, list) or len(input_data) <= _CREATE_CHUNK:
+        return [input_data]
+    return [input_data[i:i + _CREATE_CHUNK] for i in range(0, len(input_data), _CREATE_CHUNK)]
+
+
+def _chunk_results(exc: GlpiError, done: list[Any]) -> list[Any]:
+    """Return the per-item results of a refused chunk; re-raise any other failure with *done*."""
+    if exc.results is None:
+        exc.results = done
+        raise exc
+    return exc.results
+
+
+def _raise_for_refused(results: list[Any]) -> None:
+    """Raise the error GLPI would give for the whole list if some item was refused."""
+    refused = sum(not r["id"] for r in results)
+    if refused:
+        status, code = (207, "ERROR_GLPI_PARTIAL_ADD") if refused < len(results) else (400, "ERROR_GLPI_ADD")
+        raise GlpiAPIError(
+            f"{refused} of {len(results)} items refused", status_code=status, error_code=code, results=results
+        )
 
 
 def _parse_content_range(header: str) -> Optional[int]:
@@ -664,10 +696,22 @@ class GlpiAPI:
         return self._request("GET", f"search/{itemtype}", params=params)
 
     def create_item(self, itemtype: str, input_data: Any, **kwargs: Any) -> Any:
-        """Create one or several items."""
-        payload: dict[str, Any] = {"input": input_data}
-        payload.update(kwargs)
-        return self._request("POST", itemtype, json=payload)
+        """Create one or several items.
+
+        Long lists are sent in several requests. If one fails, the exception's
+        ``results`` tells which items were saved.
+        """
+        chunks = _create_chunks(input_data)
+        if len(chunks) == 1:
+            return self._request("POST", itemtype, json={"input": input_data, **kwargs})
+        results: list[Any] = []
+        for chunk in chunks:
+            try:
+                results += self._request("POST", itemtype, json={"input": chunk, **kwargs})
+            except GlpiError as exc:
+                results += _chunk_results(exc, results)
+        _raise_for_refused(results)
+        return results
 
     def update_item(self, itemtype: str, input_data: Any, **kwargs: Any) -> list[Any]:
         """Update one or several items. Each dict must contain an ``"id"`` key."""
