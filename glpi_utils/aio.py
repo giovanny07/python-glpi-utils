@@ -21,7 +21,7 @@ import asyncio
 import logging
 import os
 from base64 import b64encode
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -34,9 +34,11 @@ from .api import (
     DEFAULT_PAGE_SIZE,
     _boolify_params,
     _check_is_file,
+    _check_multiple_items,
     _chunk_results,
     _create_chunks,
     _flatten_search_params,
+    _multiple_items_queries,
     _parse_content_range,
     _raise_for_glpi_error,
     _raise_for_refused,
@@ -492,6 +494,18 @@ class AsyncGlpiAPI:
                 return
 
             start += page_size
+
+    async def get_multiple_items(self, items: Sequence[tuple[str, int]], **kwargs: Any) -> list[Any]:
+        """Return several items by ID; see :meth:`GlpiAPI.get_multiple_items`."""
+        results: list[Any] = []
+        for query in _multiple_items_queries(items, _boolify_params(kwargs)):
+            results += _check_multiple_items(await self._request("GET", "getMultipleItems", params=query))
+        return results
+
+    async def list_search_options(self, itemtype: str, raw: bool = False) -> dict[str, Any]:
+        """Return the fields ``search`` accepts; see :meth:`GlpiAPI.list_search_options`."""
+        params = {"raw": 1} if raw else None
+        return await self._request("GET", f"listSearchOptions/{itemtype}", params=params)
 
     async def search(self, itemtype: str, **kwargs: Any) -> dict[str, Any]:
         params = _boolify_params(_flatten_search_params(kwargs))

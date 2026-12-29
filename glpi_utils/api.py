@@ -20,7 +20,7 @@ import json as _json
 import logging
 import os
 from base64 import b64encode
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, BinaryIO, Optional, Union
@@ -223,6 +223,28 @@ def _upload_manifest(file_path: str, document_name: Optional[str]) -> tuple[Path
     """Return the path and the ``uploadManifest`` JSON of a Document upload."""
     fp = Path(file_path)
     return fp, _json.dumps({"input": {"name": document_name or fp.name, "filename": [fp.name]}})
+
+
+#: Items per getMultipleItems request; they travel in the URL, which web
+#: servers cut at about 8 KB (414 Request-URI Too Long).
+_MULTIPLE_CHUNK = 50
+
+
+def _multiple_items_queries(items: Sequence[tuple[str, int]], params: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    """Yield the query parameters of each getMultipleItems request."""
+    for start in range(0, len(items), _MULTIPLE_CHUNK):
+        query = dict(params)
+        for i, (itemtype, item_id) in enumerate(items[start:start + _MULTIPLE_CHUNK]):
+            query[f"items[{i}][itemtype]"] = itemtype
+            query[f"items[{i}][items_id]"] = item_id
+        yield query
+
+
+def _check_multiple_items(page: Any) -> list[Any]:
+    """GLPI 10 answers 200 with an empty body when an itemtype does not exist."""
+    if page is None:
+        raise GlpiAPIError("GLPI returned no items; check the itemtypes", status_code=200)
+    return page
 
 
 def _unexpected_body(status: int, content_type: str) -> GlpiAPIError:
@@ -726,6 +748,36 @@ class GlpiAPI:
                 return
 
             start += page_size
+
+    def get_multiple_items(self, items: Sequence[tuple[str, int]], **kwargs: Any) -> list[Any]:
+        """Return several items, of any type, by ID and in the same order.
+
+        GLPI fails the whole call if one item is missing
+        (:exc:`GlpiNotFoundError`) or not readable (:exc:`GlpiPermissionError`).
+        Long lists are sent in several requests.
+
+        Parameters
+        ----------
+        items : sequence of (itemtype, id)
+            For example ``[("Ticket", 1), ("Computer", 5)]``.
+        **kwargs
+            Same as :meth:`get_item`.
+        """
+        results: list[Any] = []
+        for query in _multiple_items_queries(items, _boolify_params(kwargs)):
+            results += _check_multiple_items(self._request("GET", "getMultipleItems", params=query))
+        return results
+
+    def list_search_options(self, itemtype: str, raw: bool = False) -> dict[str, Any]:
+        """Return the fields :meth:`search` accepts for *itemtype*.
+
+        Keys are the field numbers as strings (``"12"``), each with ``name``,
+        ``table``, ``field`` and ``available_searchtypes``. Keys that are not
+        numbers (``"common"``) are the headings that group them in GLPI.
+        *raw* returns GLPI's internal definition of each field.
+        """
+        params = {"raw": 1} if raw else None
+        return self._request("GET", f"listSearchOptions/{itemtype}", params=params)
 
     def search(self, itemtype: str, **kwargs: Any) -> dict[str, Any]:
         """Run the GLPI search engine.

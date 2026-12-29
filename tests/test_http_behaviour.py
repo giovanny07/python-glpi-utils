@@ -72,6 +72,17 @@ class _Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b"5\r\nhello\r\n")
                 self.close_connection = True
                 return
+        elif "getMultipleItems" in self.path:
+            query = parse_qs(urlsplit(self.path).query)
+            ids = [int(query[f"items[{i}][items_id]"][0]) for i in range(sum("items_id" in k for k in query))]
+            if len(self.path) > 8000:  # Apache's default limit
+                status, body = 414, b"<html>Request-URI Too Long</html>"
+            elif 404 in ids:
+                status, body = 404, b'["ERROR_ITEM_NOT_FOUND","Item not found"]'
+            elif "Nope" in self.path:  # GLPI 10 for an unknown itemtype
+                body = b""
+            else:
+                body = json.dumps([{"id": i} for i in ids]).encode()
         elif "Bulk" in self.path:
             items = json.loads(sent)["input"]
             if any(i["name"] == "drop" for i in items):
@@ -348,3 +359,41 @@ def test_binary_answer_is_not_returned_as_text(server, cls):
 def test_legacy_html_answer_raises_api_error(server, cls):
     with pytest.raises(GlpiAPIError, match="text/html"):
         call(cls, server, "get_item", "Document", 4)
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_get_multiple_items_encodes_the_query(server, cls):
+    items = call(cls, server, "get_multiple_items", [("Ticket", 5), ("Computer", 7)], expand_dropdowns=True)
+    assert [i["id"] for i in items] == [5, 7]
+    assert parse_qs(urlsplit(server.seen[-1][1]).query) == {
+        "items[0][itemtype]": ["Ticket"], "items[0][items_id]": ["5"],
+        "items[1][itemtype]": ["Computer"], "items[1][items_id]": ["7"],
+        "expand_dropdowns": ["1"],
+    }
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_get_multiple_items_splits_long_lists_and_keeps_the_order(server, cls):
+    # 1000 items in one URL are refused with 414.
+    ids = list(range(2000, 1000, -1))
+    items = call(cls, server, "get_multiple_items", [("NetworkEquipment", i) for i in ids])
+    assert [i["id"] for i in items] == ids
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_get_multiple_items_without_items_sends_nothing(server, cls):
+    assert call(cls, server, "get_multiple_items", []) == []
+    assert not server.seen
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+@pytest.mark.parametrize("item, error", [(("Ticket", 404), GlpiNotFoundError), (("Nope", 1), GlpiAPIError)])
+def test_get_multiple_items_fails_if_one_is_missing(server, cls, item, error):
+    with pytest.raises(error):
+        call(cls, server, "get_multiple_items", [("Ticket", 1), item])
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_list_search_options(server, cls):
+    call(cls, server, "list_search_options", "Ticket", raw=True)
+    assert server.seen[-1][:2] == ("GET", "/apirest.php/listSearchOptions/Ticket?raw=1")
