@@ -174,6 +174,17 @@ api.ticket.add_sub_item(1, "ITILSolution", {
 
 ---
 
+## Documents
+
+Upload a local file as a GLPI Document (`GlpiAPI` and `AsyncGlpiAPI`):
+
+```python
+doc = api.upload_document("/tmp/report.pdf", "Monthly report")
+print(doc["id"])
+```
+
+---
+
 ## Session utilities
 
 ```python

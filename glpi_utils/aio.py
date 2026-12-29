@@ -37,6 +37,7 @@ from .api import (
     _parse_content_range,
     _raise_for_glpi_error,
     _raise_for_refused,
+    _upload_manifest,
     _with_parent_link,
 )
 from .exceptions import GlpiAPIError, GlpiAuthError, GlpiConnectionError, GlpiError
@@ -221,12 +222,15 @@ class AsyncGlpiAPI:
         headers: Optional[dict[str, Any]] = None,
         params: Optional[dict[str, Any]] = None,
         json: Any = None,
+        data: Any = None,
     ) -> tuple[Any, Any]:
         """Like ``_request`` but returns ``(body, response_headers)``."""
         import aiohttp
 
         url = f"{self._base_url}/{path.lstrip('/')}"
         merged_headers = {**self._default_headers(), **(headers or {})}
+        if data is not None:
+            del merged_headers["Content-Type"]  # aiohttp sets the multipart boundary
 
         log.debug("ASYNC %s %s params=%s", method.upper(), url, params)
 
@@ -239,6 +243,7 @@ class AsyncGlpiAPI:
                 headers=merged_headers,
                 params=params,
                 json=json,
+                data=data,
                 timeout=timeout,
             ) as response:
                 resp_headers = dict(response.headers)
@@ -355,6 +360,10 @@ class AsyncGlpiAPI:
 
     async def get_full_session(self) -> dict[str, Any]:
         return (await self._request("GET", "getFullSession"))["session"]
+
+    async def get_glpi_config(self) -> dict[str, Any]:
+        """Return global GLPI configuration."""
+        return await self._request("GET", "getGlpiConfig")
 
     # ------------------------------------------------------------------
     # Item CRUD
@@ -513,3 +522,15 @@ class AsyncGlpiAPI:
 
     async def list_item_types(self) -> list[Any]:
         return await self._request("GET", "listItemtypes")
+
+    async def upload_document(self, file_path: str, document_name: Optional[str] = None) -> dict[str, Any]:
+        """Upload a file as a GLPI Document; see :meth:`GlpiAPI.upload_document`."""
+        import aiohttp
+
+        fp, manifest = _upload_manifest(file_path, document_name)
+        with fp.open("rb") as fh:
+            form = aiohttp.FormData(quote_fields=False)  # keep the brackets of filename[0]
+            form.add_field("uploadManifest", manifest, content_type="application/json")
+            form.add_field("filename[0]", fh, filename=fp.name)
+            body, _ = await self._request_with_headers("POST", "Document", data=form)
+        return body

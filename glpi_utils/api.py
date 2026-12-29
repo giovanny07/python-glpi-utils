@@ -16,10 +16,12 @@ GLPI 11 ships with two parallel APIs:
 
 from __future__ import annotations
 
+import json as _json
 import logging
 import os
 from base64 import b64encode
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any, Optional
 
 import requests
@@ -214,6 +216,12 @@ def _raise_for_refused(results: list[Any]) -> None:
         raise GlpiAPIError(
             f"{refused} of {len(results)} items refused", status_code=status, error_code=code, results=results
         )
+
+
+def _upload_manifest(file_path: str, document_name: Optional[str]) -> tuple[Path, str]:
+    """Return the path and the ``uploadManifest`` JSON of a Document upload."""
+    fp = Path(file_path)
+    return fp, _json.dumps({"input": {"name": document_name or fp.name, "filename": [fp.name]}})
 
 
 def _parse_content_range(header: str) -> Optional[int]:
@@ -796,12 +804,7 @@ class GlpiAPI:
         document_name : str or None
             Display name. Defaults to the file basename.
         """
-        import json as _json
-        from pathlib import Path
-
-        fp = Path(file_path)
-        name = document_name or fp.name
-        manifest = _json.dumps({"input": {"name": name, "filename": [fp.name]}})
+        fp, manifest = _upload_manifest(file_path, document_name)
         url = f"{self._base_url}/Document"
         headers = {k: v for k, v in self._default_headers().items() if k != "Content-Type"}
 

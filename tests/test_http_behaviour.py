@@ -34,6 +34,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _reply(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         sent = self.rfile.read(length).decode()
+        self.server.content_type = self.headers.get("Content-Type", "")
         self.server.seen.append((self.command, self.path, sent))
         status, body, headers = 200, b"[]", {}
         if self.path.endswith("/token"):
@@ -231,13 +232,34 @@ def test_oauth_error_code_is_the_glpi_identifier(server, cls):
     assert ctx.value.error_code == "ERROR_ITEM_NOT_FOUND"
 
 
-@pytest.mark.parametrize("url", ["http://127.0.0.1:1", None], ids=["refused", "timeout"])
-def test_upload_document_network_failure_raises_connection_error(server, tmp_path, url):
+@pytest.mark.parametrize("cls", LEGACY)
+def test_upload_document_network_failure_raises_connection_error(server, tmp_path, cls, monkeypatch):
     path = tmp_path / "a.txt"
     path.write_text("x")
-    api = GlpiAPI(url=url or f"http://127.0.0.1:{server.server_port}/Slow", timeout=0.2)
+    monkeypatch.setattr(cls, "_base_url", f"http://127.0.0.1:{server.server_port}/Slow")
     with pytest.raises(GlpiConnectionError):
-        api.upload_document(str(path))
+        call(cls, server, "upload_document", str(path))
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_upload_document_sends_manifest_and_file(server, tmp_path, cls):
+    path = tmp_path / "ñ file.txt"
+    path.write_text("hello")
+    call(cls, server, "upload_document", str(path), "My doc")
+    method, url, sent = server.seen[-1]
+    assert (method, url) == ("POST", "/apirest.php/Document")
+    assert server.content_type.startswith("multipart/form-data; boundary=")
+    assert 'name="uploadManifest"' in sent
+    assert json.dumps({"input": {"name": "My doc", "filename": ["ñ file.txt"]}}) in sent
+    # PHP needs the literal brackets to build the array.
+    assert 'name="filename[0]"; filename="ñ file.txt"' in sent
+    assert "hello" in sent
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_get_glpi_config(server, cls):
+    call(cls, server, "get_glpi_config")
+    assert server.seen[-1][:2] == ("GET", "/apirest.php/getGlpiConfig")
 
 
 def _bulk(count, **names):
