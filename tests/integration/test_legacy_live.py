@@ -8,7 +8,7 @@ import hashlib
 
 import pytest
 
-from glpi_utils import AsyncGlpiAPI, GlpiAPI, GlpiAPIError, GlpiNotFoundError
+from glpi_utils import AsyncGlpiAPI, GlpiAPI, GlpiAPIError, GlpiNotFoundError, GlpiPermissionError
 
 from .conftest import PASSWORD, URL, USER
 
@@ -40,6 +40,36 @@ def test_search_applies_every_sort_key(legacy: GlpiAPI, run_id: str) -> None:
         assert [row["1"][-1] for row in found["data"]] == ["b", "a", "c"]
     finally:
         legacy.ticket.delete([{"id": i} for i in ids], force_purge=True)
+
+
+def test_list_search_options(legacy: GlpiAPI) -> None:
+    options = legacy.list_search_options("Ticket")
+    # The numbers used in docs/guides/crud.md.
+    assert [options[n]["field"] for n in ("1", "12", "14", "15")] == ["name", "status", "type", "date"]
+
+
+async def test_get_multiple_items(legacy: GlpiAPI, many_locations: int) -> None:
+    wanted = [("Location", i["id"]) for i in legacy.location.get_all_pages()] + [("Entity", 0)]
+    ids = [i for _, i in wanted]
+    assert [i["id"] for i in legacy.get_multiple_items(wanted)] == ids
+    async with AsyncGlpiAPI(url=URL) as api:
+        await api.login(username=USER, password=PASSWORD)
+        assert [i["id"] for i in await api.get_multiple_items(wanted)] == ids
+    with pytest.raises(GlpiNotFoundError):
+        legacy.get_multiple_items([("Entity", 0), ("Ticket", 99999999)])
+    with pytest.raises(GlpiAPIError):
+        legacy.get_multiple_items([("NoSuchType", 1)])
+
+
+def test_limited_user_gets_permission_error(legacy: GlpiAPI, run_id: str) -> None:
+    tid = legacy.ticket.create({"name": f"it-perm-{run_id}", "content": "x"})["id"]
+    try:
+        with GlpiAPI(url=URL) as api:
+            api.login(username="post-only", password="postonly")
+            with pytest.raises(GlpiPermissionError):
+                api.get_multiple_items([("Ticket", tid)])
+    finally:
+        legacy.ticket.delete({"id": tid}, force_purge=True)
 
 
 def test_upload_document(legacy: GlpiAPI, run_id: str, tmp_path) -> None:

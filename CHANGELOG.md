@@ -14,6 +14,11 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 - **`download_document(document_id, path)` on the four clients.** It streams
   the file to disk and replaces an existing file only when the download
   completes.
+- **`list_search_options(itemtype)` on the legacy clients**: the field numbers
+  that `search()` takes, with their names and search types.
+- **`get_multiple_items([(itemtype, id), ...])` on the legacy clients**: several
+  items of any type by ID. Long lists are split, since GLPI takes them in the
+  URL and web servers refuse it with 414.
 
 ### Fixed
 

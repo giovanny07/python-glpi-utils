@@ -49,6 +49,15 @@ ticket = api.ticket.get(1)
 ticket = api.ticket.get(1, expand_dropdowns=True, with_logs=True)
 ```
 
+### Several items by ID
+
+Items of any type in one call, in the same order (legacy clients only). If one is
+missing, GLPI fails the whole call with `GlpiNotFoundError`:
+
+```python
+ticket, computer = api.get_multiple_items([("Ticket", 1), ("Computer", 5)])
+```
+
 ### Single page
 
 ```python
@@ -71,14 +80,22 @@ See [Auto-pagination](pagination.md) for details.
 results = api.ticket.search(
     criteria=[
         {"field": 12, "searchtype": "equals", "value": 1},   # status = New
-        {"field": 5,  "searchtype": "equals", "value": 3},   # type = Incident
+        {"field": 14, "searchtype": "equals", "value": 1},   # type = Incident
     ],
-    forcedisplay=[1, 3, 12, 15],
+    forcedisplay=[1, 3, 12, 15],   # title, priority, status, opening date
     range="0-49",
 )
 print(f"Found {results['totalcount']} tickets")
 for item in results.get("data", []):
     print(item)
+```
+
+Fields are numbers. `list_search_options` gives their names (legacy clients only):
+
+```python
+for number, option in api.list_search_options("Ticket").items():
+    if number.isdigit():   # the other keys are headings
+        print(number, option["name"], option["available_searchtypes"])
 ```
 
 ---
