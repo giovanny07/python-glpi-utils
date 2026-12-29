@@ -31,12 +31,15 @@ from .api import (
     _ITEMTYPE_MAP,
     DEFAULT_PAGE_SIZE,
     _boolify_params,
+    _chunk_results,
+    _create_chunks,
     _flatten_search_params,
     _parse_content_range,
     _raise_for_glpi_error,
+    _raise_for_refused,
     _with_parent_link,
 )
-from .exceptions import GlpiAPIError, GlpiAuthError, GlpiConnectionError
+from .exceptions import GlpiAPIError, GlpiAuthError, GlpiConnectionError, GlpiError
 from .logger import EmptyHandler, SensitiveFilter
 from .version import GLPIVersion
 
@@ -54,7 +57,7 @@ def _network_errors(url: str) -> Iterator[None]:
         yield
     except asyncio.TimeoutError as exc:
         raise GlpiConnectionError(f"Request to {url} timed out: {exc}") from exc
-    except aiohttp.ClientConnectionError as exc:
+    except aiohttp.ClientError as exc:
         raise GlpiConnectionError(f"Cannot reach GLPI at {url}: {exc}") from exc
 
 
@@ -450,9 +453,18 @@ class AsyncGlpiAPI:
         return await self._request("GET", f"search/{itemtype}", params=params)
 
     async def create_item(self, itemtype: str, input_data: Any, **kwargs: Any) -> Any:
-        payload: dict[str, Any] = {"input": input_data}
-        payload.update(kwargs)
-        return await self._request("POST", itemtype, json=payload)
+        """Create one or several items; see :meth:`GlpiAPI.create_item`."""
+        chunks = _create_chunks(input_data)
+        if len(chunks) == 1:
+            return await self._request("POST", itemtype, json={"input": input_data, **kwargs})
+        results: list[Any] = []
+        for chunk in chunks:
+            try:
+                results += await self._request("POST", itemtype, json={"input": chunk, **kwargs})
+            except GlpiError as exc:
+                results += _chunk_results(exc, results)
+        _raise_for_refused(results)
+        return results
 
     async def update_item(self, itemtype: str, input_data: Any, **kwargs: Any) -> list[Any]:
         payload: dict[str, Any] = {"input": input_data}

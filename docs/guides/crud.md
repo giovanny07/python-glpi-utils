@@ -105,6 +105,10 @@ results = api.ticket.create([
 ])
 ```
 
+Lists longer than 50 items are sent in several requests, so any length works. If
+the call fails, `e.results` on the exception tells which items were saved; see
+[partial bulk failures](error_handling.md#partial-bulk-failures).
+
 ---
 
 ## Update

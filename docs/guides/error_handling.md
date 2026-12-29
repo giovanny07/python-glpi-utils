@@ -71,6 +71,11 @@ except GlpiAPIError as e:
     failed = [t for t, r in zip(tickets, e.results) if not r["id"]]
 ```
 
+If a long create is cut by a network error, `e.results` on the
+`GlpiConnectionError` holds the results of the requests that completed. The
+request in progress (up to 50 items) may have been saved too: GLPI keeps working
+after the client disconnects, so check before you send it again.
+
 ---
 
 ## Session expiry

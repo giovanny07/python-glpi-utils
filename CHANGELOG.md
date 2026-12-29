@@ -7,6 +7,20 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [2.0.3] – 2026-12-29
+
+### Fixed
+
+- **Creating long lists on the legacy clients returns the ids.** GLPI saves
+  every item and then lists all their URLs in one `Link` header, which exceeded
+  the limit of the HTTP libraries: somewhere between 150 and 300 items the async
+  client raised an aiohttp error, and between 500 and 2000 the sync client
+  raised `GlpiConnectionError`. Retrying duplicated the items. Lists are now
+  sent 50 at a time; if one request fails, `results` on the exception tells
+  which items were saved.
+
+---
+
 ## [2.0.2] – 2026-12-29
 
 ### Fixed
