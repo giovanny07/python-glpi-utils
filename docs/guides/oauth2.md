@@ -19,7 +19,7 @@ Use `GlpiOAuthClient` or `AsyncGlpiOAuthClient` for this.
 1. Go to **Setup → OAuth clients → Add**
 2. Set a name, note the **Client ID** and **Client Secret**
 3. Set **Grants**: `Password` (required for API access)
-4. Set **Scopes**: `api`
+4. Set **Scopes**: `api` (add `graphql` to use [GraphQL](#graphql))
 5. Save
 
 !!! note "client_credentials grant"
@@ -138,13 +138,78 @@ api.ticket.add_sub_item(new["id"], "ITILFollowup", {
 })
 followups = api.ticket.get_sub_items(new["id"], "ITILFollowup")
 
-# Non-standard itemtypes — pass full path
-api.item("Assets/Socket").get_all()
 ```
 
 `create`, `update`, `delete` and `add_sub_item` take one item (a dict) per call.
 The HL API has no bulk endpoints, so a list raises `ValueError`; loop over the
 items, or use `GlpiAPI` for bulk operations.
+
+### Collections without an alias
+
+`api.item()` takes any path of the HL API, with the same methods. Your server
+lists them all at `https://glpi.example.com/api.php/doc`:
+
+```python
+api.item("Setup/SLA").get_all()
+api.item("Assets/Custom/MyType").get(3)
+
+# Edit or delete one followup of ticket 7
+followups = api.item("Assistance/Ticket/7/Timeline/Followup")
+followups.update({"id": 12, "content": "Corrected."})
+followups.delete({"id": 12})
+```
+
+### People on a ticket
+
+Members are users, groups or suppliers, with the role `requester`, `assigned` or
+`observer`. It works for tickets, changes and problems:
+
+```python
+api.ticket.add_sub_item(7, "TeamMember", {"type": "User", "id": 2, "role": "assigned"})
+api.ticket.get_sub_items(7, "TeamMember")
+api.remove_team_member("Ticket", 7, "User", 2, "assigned")
+```
+
+Removing a member who is not on the ticket is not an error for GLPI.
+
+### Files
+
+`api.download_document(id, path)` downloads the file of a Document. **The HL API
+cannot upload files** (checked on GLPI 11.0.9 and 12.0.0): it creates the Document
+without the file, and does not report it. Upload with the legacy client:
+
+```python
+from glpi_utils import GlpiAPI
+
+with GlpiAPI(url="https://glpi.example.com") as legacy:
+    legacy.login("glpi", "glpi")
+    doc = legacy.upload_document("/tmp/report.pdf")
+    legacy.item("Document_Item").create(   # attach it to ticket 7
+        {"documents_id": doc["id"], "itemtype": "Ticket", "items_id": 7})
+```
+
+---
+
+## GraphQL
+
+Ask only for the fields you need, from several itemtypes in one request. The OAuth
+client in GLPI must have the `graphql` scope, and the token must ask for it;
+otherwise GLPI answers 403 (`GlpiPermissionError`):
+
+```python
+with GlpiOAuthClient(
+    url="https://glpi.example.com", client_id="my-app", client_secret="my-secret",
+    username="glpi", password="glpi", scope="api graphql",
+) as api:
+    answer = api.graphql("{ Ticket(limit: 10) { id name } Computer(limit: 5) { id name } }")
+    for ticket in answer["data"]["Ticket"]:
+        print(ticket["id"], ticket["name"])
+```
+
+- An invalid query raises `GlpiAPIError`.
+- If GLPI only refuses some fields, you get the rest and an `errors` list.
+- GLPI 11.0.9 and 12.0.0 ignore GraphQL variables without warning, so write the
+  values in the query. Never paste text from users into it.
 
 ---
 
@@ -235,5 +300,4 @@ the standard itemtype names automatically:
 | `TicketValidation` | `Timeline/Validation` *(sub-item only)* |
 | `Document` | `Timeline/Document` as a sub-item, `Management/Document` otherwise |
 
-For unmapped itemtypes (plugins, custom assets), pass the full path directly:
-`api.item("Assets/Custom/MyType")`.
+For anything else, see [Collections without an alias](#collections-without-an-alias).

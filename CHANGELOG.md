@@ -7,6 +7,24 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [Unreleased]
+
+### Added
+
+- **`remove_team_member()` on the OAuth2 clients** removes a user, group or
+  supplier from a ticket, change or problem. GLPI takes the member in the body
+  of the DELETE, which `delete()` cannot send.
+- **`graphql(query)` on the OAuth2 clients**, and the `scope` argument it needs
+  (`scope="api graphql"`; the default is still `"api"`). GLPI reports invalid
+  queries with HTTP 200; they raise `GlpiAPIError`.
+
+### Documentation
+
+- OAuth2 guide: full paths for collections without an alias, team members,
+  GraphQL, and why uploading a file needs the legacy client.
+
+---
+
 ## [2.1.0] – 2026-12-29
 
 ### Added

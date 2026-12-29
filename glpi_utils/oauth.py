@@ -324,6 +324,15 @@ def _raise_for_oauth_error(status: int, body: Any, text: str = "") -> None:
     raise GlpiAPIError(message, status_code=status, error_code=error_code)
 
 
+def _check_graphql(body: Any) -> dict[str, Any]:
+    """Raise if a GraphQL answer has no data: GLPI sends its errors with HTTP 200."""
+    if isinstance(body, dict) and body.get("data") is not None:
+        return body
+    errors = body.get("errors") if isinstance(body, dict) else None
+    message = "; ".join(str(e.get("message")) for e in errors or []) or "GraphQL answer with no data"
+    raise GlpiAPIError(message, status_code=200)
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # Synchronous client
 # ──────────────────────────────────────────────────────────────────────────────
@@ -352,6 +361,9 @@ class GlpiOAuthClient:
         GLPI 11, **3.0 on GLPI 12**. Pin it in production so a GLPI upgrade
         does not change response schemas under you.
         Falls back to ``GLPI_API_VERSION``.
+    scope : str
+        Space-separated OAuth2 scopes to request (default: ``"api"``).
+        :meth:`graphql` needs ``"api graphql"``.
     """
 
     def __init__(
@@ -364,6 +376,7 @@ class GlpiOAuthClient:
         verify_ssl: bool = True,
         timeout: int = 30,
         api_version: Optional[str] = None,
+        scope: str = "api",
     ) -> None:
         self._url = (url or os.environ.get("GLPI_URL", "")).rstrip("/")
         if not self._url:
@@ -376,6 +389,7 @@ class GlpiOAuthClient:
         self._api_version = _normalize_api_version(
             api_version or os.environ.get("GLPI_API_VERSION")
         )
+        self._scope = scope
         self._verify_ssl = verify_ssl
         self._timeout = timeout
 
@@ -495,7 +509,7 @@ class GlpiOAuthClient:
                 "client_secret": self._client_secret or "",
                 "username": username,
                 "password": password,
-                "scope": "api",
+                "scope": self._scope,
             }
             grant = "password"
         else:
@@ -508,7 +522,7 @@ class GlpiOAuthClient:
                 "grant_type": "client_credentials",
                 "client_id": self._client_id,
                 "client_secret": self._client_secret,
-                "scope": "api",
+                "scope": self._scope,
             }
             grant = "client_credentials"
 
@@ -747,6 +761,35 @@ class GlpiOAuthClient:
         body.update(kwargs)
         return self._request("POST", f"{_hl_route(itemtype)}/{item_id}/{_hl_subitem_route(sub_itemtype)}", json=body)
 
+    def remove_team_member(self, itemtype: str, item_id: int, member_type: str, member_id: int, role: str) -> None:
+        """Remove a person, group or supplier from a Ticket, Change or Problem.
+
+        GLPI also answers with success when the member was not there.
+
+        Parameters
+        ----------
+        member_type : str
+            ``"User"``, ``"Group"`` or ``"Supplier"``.
+        member_id : int
+            ID of the user, group or supplier.
+        role : str
+            ``"requester"``, ``"assigned"`` or ``"observer"``. Other roles of
+            the same member are kept.
+        """
+        member = {"type": member_type, "id": member_id, "role": role}
+        self._request("DELETE", f"{_hl_route(itemtype)}/{item_id}/TeamMember", json=member)
+
+    def graphql(self, query: str) -> dict[str, Any]:
+        """Run a GraphQL query and return the answer (``data``, ``extensions``).
+
+        The client needs ``scope="api graphql"``. GLPI ignores GraphQL
+        variables, so write the values in the query.
+
+        Raises :exc:`GlpiAPIError` when there is no data. If GLPI only refuses
+        some fields, the answer has the rest and an ``errors`` list.
+        """
+        return _check_graphql(self._request("POST", "GraphQL", json={"query": query}))
+
     def download_document(self, document_id: int, path: Union[str, Path]) -> Path:
         """Download the file of a Document to *path* and return it as a ``Path``.
 
@@ -790,6 +833,7 @@ class AsyncGlpiOAuthClient:
     verify_ssl : bool
     timeout : int
     api_version : str or None
+    scope : str
         See :class:`GlpiOAuthClient`.
 
     Examples
@@ -815,6 +859,7 @@ class AsyncGlpiOAuthClient:
         verify_ssl: bool = True,
         timeout: int = 30,
         api_version: Optional[str] = None,
+        scope: str = "api",
     ) -> None:
         try:
             import aiohttp  # noqa: F401
@@ -835,6 +880,7 @@ class AsyncGlpiOAuthClient:
         self._api_version = _normalize_api_version(
             api_version or os.environ.get("GLPI_API_VERSION")
         )
+        self._scope = scope
         self._verify_ssl = verify_ssl
         self._timeout = timeout
 
@@ -946,7 +992,7 @@ class AsyncGlpiOAuthClient:
                 "client_secret": self._client_secret or "",
                 "username": username,
                 "password": password,
-                "scope": "api",
+                "scope": self._scope,
             }
             grant = "password"
         else:
@@ -958,7 +1004,7 @@ class AsyncGlpiOAuthClient:
                 "grant_type": "client_credentials",
                 "client_id": self._client_id,
                 "client_secret": self._client_secret,
-                "scope": "api",
+                "scope": self._scope,
             }
             grant = "client_credentials"
 
@@ -1093,6 +1139,17 @@ class AsyncGlpiOAuthClient:
         body.update(kwargs)
         path = f"{_hl_route(itemtype)}/{item_id}/{_hl_subitem_route(sub_itemtype)}"
         return await self._request("POST", path, json=body)
+
+    async def remove_team_member(
+        self, itemtype: str, item_id: int, member_type: str, member_id: int, role: str
+    ) -> None:
+        """Remove a member from a ticket; see :meth:`GlpiOAuthClient.remove_team_member`."""
+        member = {"type": member_type, "id": member_id, "role": role}
+        await self._request("DELETE", f"{_hl_route(itemtype)}/{item_id}/TeamMember", json=member)
+
+    async def graphql(self, query: str) -> dict[str, Any]:
+        """Run a GraphQL query; see :meth:`GlpiOAuthClient.graphql`."""
+        return _check_graphql(await self._request("POST", "GraphQL", json={"query": query}))
 
     async def download_document(self, document_id: int, path: Union[str, Path]) -> Path:
         """Download the file of a Document; see :meth:`GlpiOAuthClient.download_document`."""

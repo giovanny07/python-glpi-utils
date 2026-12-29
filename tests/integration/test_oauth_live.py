@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from glpi_utils import GlpiAPI, GlpiAPIError, GlpiNotFoundError
+from glpi_utils import GlpiAPI, GlpiAPIError, GlpiNotFoundError, GlpiPermissionError
 from glpi_utils.oauth import AsyncGlpiOAuthClient, GlpiOAuthClient
 
 from .conftest import PASSWORD, URL, USER
@@ -80,6 +80,80 @@ async def test_download_document(oauth: GlpiOAuthClient, legacy: GlpiAPI, run_id
             oauth.download_document(99999999, tmp_path / "missing")
     finally:
         legacy.document.delete({"id": did}, force_purge=True)
+
+
+def _client(cls, oauth: GlpiOAuthClient, **kwargs):
+    return cls(
+        url=URL,
+        client_id=os.environ.get("GLPI_IT_CLIENT_ID"),
+        client_secret=os.environ.get("GLPI_IT_CLIENT_SECRET"),
+        username=USER,
+        password=PASSWORD,
+        api_version=oauth.api_version,
+        **kwargs,
+    )
+
+
+async def test_remove_team_member(oauth: GlpiOAuthClient, legacy: GlpiAPI, run_id: str) -> None:
+    tid = oauth.ticket.create({"name": f"it-team-{run_id}", "content": "x"})["id"]
+    uid = legacy.get_full_session()["glpiID"]
+
+    def roles() -> set:
+        return {m["role"] for m in oauth.get_sub_items("Ticket", tid, "TeamMember")}
+
+    try:
+        for role in ("requester", "assigned", "observer"):
+            oauth.add_sub_item("Ticket", tid, "TeamMember", {"type": "User", "id": uid, "role": role})
+        assert roles() == {"requester", "assigned", "observer"}
+        oauth.remove_team_member("Ticket", tid, "User", uid, "assigned")
+        assert roles() == {"requester", "observer"}
+        async with _client(AsyncGlpiOAuthClient, oauth) as api:
+            await api.remove_team_member("Ticket", tid, "User", uid, "observer")
+        assert roles() == {"requester"}
+        with pytest.raises(GlpiAPIError):
+            oauth.remove_team_member("Ticket", tid, "User", uid, "nope")
+    finally:
+        oauth.delete_item("Ticket", {"id": tid}, force_purge=True)
+
+
+async def test_graphql(oauth: GlpiOAuthClient) -> None:
+    query = "{ Entity(limit: 1) { id name } }"
+    with pytest.raises(GlpiPermissionError):  # the default scope does not include GraphQL
+        oauth.graphql(query)
+    with _client(GlpiOAuthClient, oauth, scope="api graphql") as api:
+        assert api.graphql(query)["data"]["Entity"][0]["id"] == 0
+        with pytest.raises(GlpiAPIError, match="nope"):
+            api.graphql("{ Entity { nope } }")
+        assert api.entity.get(0)["id"] == 0
+    async with _client(AsyncGlpiOAuthClient, oauth, scope="graphql") as api:
+        assert (await api.graphql(query))["data"]["Entity"][0]["id"] == 0
+
+
+def test_document_flow_from_the_guide(oauth: GlpiOAuthClient, legacy: GlpiAPI, run_id: str, tmp_path) -> None:
+    path = tmp_path / "note.txt"
+    path.write_text(run_id)
+    tid = oauth.ticket.create({"name": f"it-doc-{run_id}", "content": "x"})["id"]
+    did = legacy.upload_document(str(path))["id"]
+    try:
+        legacy.item("Document_Item").create({"documents_id": did, "itemtype": "Ticket", "items_id": tid})
+        assert len(oauth.get_sub_items("Ticket", tid, "Document")) == 1
+    finally:
+        oauth.delete_item("Ticket", {"id": tid}, force_purge=True)
+        legacy.document.delete({"id": did}, force_purge=True)
+
+
+def test_full_paths_from_the_guide(oauth: GlpiOAuthClient, run_id: str) -> None:
+    assert isinstance(oauth.item("Setup/SLA").get_all(), list)
+    tid = oauth.ticket.create({"name": f"it-path-{run_id}", "content": "x"})["id"]
+    try:
+        followups = oauth.item(f"Assistance/Ticket/{tid}/Timeline/Followup")
+        fid = followups.create({"content": "a"})["id"]
+        followups.update({"id": fid, "content": "b"})
+        assert "b" in followups.get(fid)["content"]
+        followups.delete({"id": fid}, force_purge=True)
+        assert oauth.get_sub_items("Ticket", tid, "ITILFollowup") == []
+    finally:
+        oauth.delete_item("Ticket", {"id": tid}, force_purge=True)
 
 
 async def test_async_client(oauth: GlpiOAuthClient, glpi_version, many_locations: int) -> None:
