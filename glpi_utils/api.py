@@ -21,8 +21,9 @@ import logging
 import os
 from base64 import b64encode
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, BinaryIO, Optional, Union
 
 import requests
 from requests import Response, Session
@@ -224,6 +225,40 @@ def _upload_manifest(file_path: str, document_name: Optional[str]) -> tuple[Path
     return fp, _json.dumps({"input": {"name": document_name or fp.name, "filename": [fp.name]}})
 
 
+def _unexpected_body(status: int, content_type: str) -> GlpiAPIError:
+    """Build the error for a successful answer that is not what the call expects."""
+    return GlpiAPIError(
+        f"Unexpected {content_type or 'empty'} answer from GLPI; use download_document() to fetch files",
+        status_code=status,
+    )
+
+
+def _check_is_file(status: int, content_type: str) -> None:
+    """Refuse a 200 answer that is not a file.
+
+    GLPI 10 sends an empty body without Content-Type when the document has no
+    file; an HTML page is a login portal or proxy.
+    """
+    if not content_type or content_type.startswith("text/html"):
+        raise _unexpected_body(status, content_type)
+
+
+@contextmanager
+def _replace_file(path: Path) -> Iterator[BinaryIO]:
+    """Write to a temporary sibling and move it to *path* only on success."""
+    part = path.with_name(path.name + ".part")
+    try:
+        with part.open("wb") as fh:
+            yield fh
+        part.replace(path)
+    finally:
+        part.unlink(missing_ok=True)
+
+
+#: Bytes read at a time when downloading a file.
+_DOWNLOAD_CHUNK = 64 * 1024
+
+
 def _parse_content_range(header: str) -> Optional[int]:
     """Parse GLPI's ``Content-Range`` header and return the total item count.
 
@@ -415,7 +450,10 @@ class GlpiAPI:
         _raise_for_glpi_error(response)
         if response.status_code == 204 or not response.content:
             return None, response.headers
-        return response.json(), response.headers
+        try:
+            return response.json(), response.headers
+        except ValueError:
+            raise _unexpected_body(response.status_code, response.headers.get("Content-Type", "")) from None
 
     # ------------------------------------------------------------------
     # Authentication
@@ -825,4 +863,26 @@ class GlpiAPI:
         _raise_for_glpi_error(response)
         return response.json()
 
+    def download_document(self, document_id: int, path: Union[str, Path]) -> Path:
+        """Download the file of a Document to *path* and return it as a ``Path``.
 
+        The file is streamed to disk. An existing file is replaced only when
+        the download completes.
+        """
+        dest = Path(path)
+        try:
+            with self._http.get(
+                f"{self._base_url}/Document/{document_id}",
+                headers={**self._default_headers(), "Accept": "application/octet-stream"},
+                stream=True,
+                verify=self._verify_ssl,
+                timeout=self._timeout,
+            ) as response:
+                _raise_for_glpi_error(response)
+                _check_is_file(response.status_code, response.headers.get("Content-Type", ""))
+                with _replace_file(dest) as fh:
+                    for chunk in response.iter_content(_DOWNLOAD_CHUNK):
+                        fh.write(chunk)
+        except requests.exceptions.RequestException as exc:
+            raise GlpiConnectionError(f"Cannot reach GLPI at {self._url}: {exc}") from exc
+        return dest

@@ -48,6 +48,7 @@ def test_upload_document(legacy: GlpiAPI, run_id: str, tmp_path) -> None:
     did = legacy.upload_document(str(path), f"it-{run_id}")["id"]
     try:
         assert legacy.document.get(did)["filename"] == path.name
+        assert legacy.download_document(did, tmp_path / "copy").read_text() == run_id
     finally:
         legacy.document.delete({"id": did}, force_purge=True)
 
@@ -116,10 +117,22 @@ async def test_async_upload_document(legacy: GlpiAPI, run_id: str, tmp_path) -> 
         await api.login(username=USER, password=PASSWORD)
         assert await api.get_glpi_config() == legacy.get_glpi_config()
         did = (await api.upload_document(str(path), f"it-async-{run_id}"))["id"]
+        copy = await api.download_document(did, tmp_path / "copy")
+        assert copy.read_bytes() == path.read_bytes()
     try:
         doc = legacy.document.get(did)
         assert doc["filename"] == path.name
         assert doc["sha1sum"] == hashlib.sha1(path.read_bytes()).hexdigest()
+    finally:
+        legacy.document.delete({"id": did}, force_purge=True)
+
+
+def test_download_document_without_file_raises(legacy: GlpiAPI, run_id: str, tmp_path) -> None:
+    did = legacy.document.create({"name": f"it-nofile-{run_id}", "link": "http://example.com"})["id"]
+    try:
+        with pytest.raises(GlpiAPIError):
+            legacy.download_document(did, tmp_path / "copy")
+        assert not list(tmp_path.iterdir())
     finally:
         legacy.document.delete({"id": did}, force_purge=True)
 

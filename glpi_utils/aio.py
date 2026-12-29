@@ -23,20 +23,25 @@ import os
 from base64 import b64encode
 from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Optional
+from typing import Any, Callable, Optional, Union
 
 from ._resource import AsyncItemProxy
 from .api import (
+    _DOWNLOAD_CHUNK,
     _ITEMTYPE_MAP,
     DEFAULT_PAGE_SIZE,
     _boolify_params,
+    _check_is_file,
     _chunk_results,
     _create_chunks,
     _flatten_search_params,
     _parse_content_range,
     _raise_for_glpi_error,
     _raise_for_refused,
+    _replace_file,
+    _unexpected_body,
     _upload_manifest,
     _with_parent_link,
 )
@@ -62,12 +67,47 @@ def _network_errors(url: str) -> Iterator[None]:
         raise GlpiConnectionError(f"Cannot reach GLPI at {url}: {exc}") from exc
 
 
-async def _read_body(response: Any) -> Any:
-    """Return the decoded JSON body, or the raw text when it is not JSON."""
+def _is_text(content_type: str) -> bool:
+    """Tell whether a non-JSON answer can be returned as text (the HL API serves CSV and XML)."""
+    return not content_type or content_type.startswith("text/") or "xml" in content_type
+
+
+async def _read_body(response: Any, text_ok: bool = True) -> Any:
+    """Return the decoded JSON body, or the raw text of errors and, with *text_ok*, of text answers."""
     try:
         return await response.json(content_type=None)
     except ValueError:
+        content_type = response.headers.get("Content-Type", "")
+        if response.status < 400 and not (text_ok and _is_text(content_type)):
+            raise _unexpected_body(response.status, content_type) from None
         return await response.text(errors="replace")
+
+
+def _raise_for_status(status: int, body: Any) -> None:
+    """Async counterpart of ``_raise_for_glpi_error``, for a body already read."""
+    _raise_for_glpi_error(SimpleNamespace(  # type: ignore[arg-type]
+        status_code=status, json=lambda: body, text="" if body is None else str(body),
+    ))
+
+
+async def _download(
+    client: Any, url: str, headers: dict[str, Any], path: Union[str, Path], raise_error: Callable[[int, Any], None]
+) -> Path:
+    """Stream *url* to *path* with the HTTP session of *client*."""
+    import aiohttp
+
+    dest = Path(path)
+    # Like requests: the timeout limits each wait, not the whole transfer.
+    timeout = aiohttp.ClientTimeout(total=None, sock_connect=client._timeout, sock_read=client._timeout)
+    with _network_errors(client._url):
+        async with client._get_http().get(url, headers=headers, timeout=timeout) as response:
+            if response.status >= 400:
+                raise_error(response.status, await _read_body(response))
+            _check_is_file(response.status, response.headers.get("Content-Type", ""))
+            with _replace_file(dest) as fh:
+                async for chunk in response.content.iter_chunked(_DOWNLOAD_CHUNK):
+                    fh.write(chunk)
+    return dest
 
 
 class AsyncGlpiAPI:
@@ -249,12 +289,8 @@ class AsyncGlpiAPI:
                 resp_headers = dict(response.headers)
                 log.debug("Response %s from %s", response.status, url)
 
-                body = None if response.status == 204 else await _read_body(response)
-                _raise_for_glpi_error(SimpleNamespace(  # type: ignore[arg-type]
-                    status_code=response.status,
-                    json=lambda: body,
-                    text="" if body is None else str(body),
-                ))
+                body = None if response.status == 204 else await _read_body(response, text_ok=False)
+                _raise_for_status(response.status, body)
                 return body, resp_headers
 
     # ------------------------------------------------------------------
@@ -534,3 +570,8 @@ class AsyncGlpiAPI:
             form.add_field("filename[0]", fh, filename=fp.name)
             body, _ = await self._request_with_headers("POST", "Document", data=form)
         return body
+
+    async def download_document(self, document_id: int, path: Union[str, Path]) -> Path:
+        """Download the file of a Document; see :meth:`GlpiAPI.download_document`."""
+        headers = {**self._default_headers(), "Accept": "application/octet-stream"}
+        return await _download(self, f"{self._base_url}/Document/{document_id}", headers, path, _raise_for_status)

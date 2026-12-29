@@ -24,6 +24,7 @@ from glpi_utils import (
     GlpiOAuthClient,
 )
 
+BINARY = b"\x89PNG\r\n\x1a\n\xff\x00" * 50_000
 PARTIAL = [{"id": 7, "message": "added"}, {"id": False, "message": "refused"}]
 
 
@@ -50,6 +51,27 @@ class _Handler(BaseHTTPRequestHandler):
             time.sleep(0.6)
         elif "Missing" in self.path:
             status, body = 404, b'{"status": "ERROR_ITEM_NOT_FOUND", "title": "Not found", "detail": null}'
+        elif "Document/" in self.path:
+            name = self.path.split("Document/")[1].split("/")[0]
+            headers["Content-Type"] = "application/octet-stream"
+            if name == "1":
+                body = BINARY
+            elif name == "2":  # GLPI 10 for a document without a file
+                body = b""
+                del headers["Content-Type"]
+            elif name == "3":
+                status, body = 404, b'["ERROR_ITEM_NOT_FOUND","Item not found"]'
+            elif name == "4":  # login page of a proxy
+                headers["Content-Type"] = "text/html; charset=UTF-8"
+                body = b"<html>login</html>"
+            elif name == "5":  # connection lost halfway
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                self.wfile.write(b"5\r\nhello\r\n")
+                self.close_connection = True
+                return
         elif "Bulk" in self.path:
             items = json.loads(sent)["input"]
             if any(i["name"] == "drop" for i in items):
@@ -289,3 +311,40 @@ def test_interrupted_bulk_create_keeps_saved_ids(server, cls):
     with pytest.raises(GlpiConnectionError) as ctx:
         call(cls, server, "create_item", "Bulk", _bulk(120, n70="drop"))
     assert [r["id"] for r in ctx.value.results] == list(range(1, 51))
+
+
+@pytest.mark.parametrize("cls", CLIENTS)
+def test_download_document_writes_the_exact_bytes(server, tmp_path, cls):
+    target = tmp_path / "out.png"
+    target.write_bytes(b"old")
+    assert call(cls, server, "download_document", 1, str(target)) == target
+    assert target.read_bytes() == BINARY
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("cls", CLIENTS)
+@pytest.mark.parametrize("document_id, error", [
+    (2, GlpiAPIError),
+    (3, GlpiNotFoundError),
+    (4, GlpiAPIError),
+    (5, GlpiConnectionError),
+])
+def test_failed_download_keeps_the_existing_file(server, tmp_path, cls, document_id, error):
+    target = tmp_path / "out.png"
+    target.write_bytes(b"old")
+    with pytest.raises(error):
+        call(cls, server, "download_document", document_id, str(target))
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("cls", CLIENTS)
+def test_binary_answer_is_not_returned_as_text(server, cls):
+    with pytest.raises(GlpiAPIError, match="download_document"):
+        call(cls, server, "get_item", "Document", 1)
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_legacy_html_answer_raises_api_error(server, cls):
+    with pytest.raises(GlpiAPIError, match="text/html"):
+        call(cls, server, "get_item", "Document", 4)

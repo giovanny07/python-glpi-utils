@@ -67,14 +67,24 @@ import os
 import re
 import time
 from collections.abc import AsyncIterator, Iterator
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Optional, Union
 
 import requests
 from requests import Session
 
 from ._resource import AsyncItemProxy, ItemProxy
-from .aio import _network_errors, _read_body
-from .api import _ITEMTYPE_MAP, DEFAULT_PAGE_SIZE, _boolify_params, _parse_content_range
+from .aio import _download, _is_text, _network_errors, _read_body
+from .api import (
+    _DOWNLOAD_CHUNK,
+    _ITEMTYPE_MAP,
+    DEFAULT_PAGE_SIZE,
+    _boolify_params,
+    _check_is_file,
+    _parse_content_range,
+    _replace_file,
+    _unexpected_body,
+)
 from .exceptions import GlpiAPIError, GlpiAuthError, GlpiConnectionError, GlpiNotFoundError, GlpiPermissionError
 from .logger import EmptyHandler, SensitiveFilter
 from .version import GLPIVersion
@@ -271,6 +281,9 @@ def _sync_body(resp: requests.Response) -> Any:
     try:
         return resp.json()
     except ValueError:
+        content_type = resp.headers.get("Content-Type", "")
+        if resp.status_code < 400 and not _is_text(content_type):
+            raise _unexpected_body(resp.status_code, content_type) from None
         return resp.text
 
 
@@ -734,6 +747,32 @@ class GlpiOAuthClient:
         body.update(kwargs)
         return self._request("POST", f"{_hl_route(itemtype)}/{item_id}/{_hl_subitem_route(sub_itemtype)}", json=body)
 
+    def download_document(self, document_id: int, path: Union[str, Path]) -> Path:
+        """Download the file of a Document to *path* and return it as a ``Path``.
+
+        The file is streamed to disk. An existing file is replaced only when
+        the download completes.
+        """
+        self._ensure_token()
+        dest = Path(path)
+        try:
+            with self._http.get(
+                f"{self._api_url}/Management/Document/{document_id}/Download",
+                headers=self._auth_headers(),
+                stream=True,
+                verify=self._verify_ssl,
+                timeout=self._timeout,
+            ) as resp:
+                if resp.status_code >= 400:
+                    _raise_for_oauth_error(resp.status_code, _sync_body(resp), resp.text)
+                _check_is_file(resp.status_code, resp.headers.get("Content-Type", ""))
+                with _replace_file(dest) as fh:
+                    for chunk in resp.iter_content(_DOWNLOAD_CHUNK):
+                        fh.write(chunk)
+        except requests.exceptions.RequestException as exc:
+            raise GlpiConnectionError(f"Cannot reach GLPI at {self._url}: {exc}") from exc
+        return dest
+
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Asynchronous client
@@ -1054,6 +1093,17 @@ class AsyncGlpiOAuthClient:
         body.update(kwargs)
         path = f"{_hl_route(itemtype)}/{item_id}/{_hl_subitem_route(sub_itemtype)}"
         return await self._request("POST", path, json=body)
+
+    async def download_document(self, document_id: int, path: Union[str, Path]) -> Path:
+        """Download the file of a Document; see :meth:`GlpiOAuthClient.download_document`."""
+        await self._ensure_token()
+        return await _download(
+            self,
+            f"{self._api_url}/Management/Document/{document_id}/Download",
+            self._auth_headers(),
+            path,
+            lambda status, body: _raise_for_oauth_error(status, body, str(body or "")),
+        )
 
     @property
     def version(self) -> Optional[GLPIVersion]:

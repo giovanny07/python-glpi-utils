@@ -8,7 +8,7 @@ import os
 
 import pytest
 
-from glpi_utils import GlpiNotFoundError
+from glpi_utils import GlpiAPI, GlpiAPIError, GlpiNotFoundError
 from glpi_utils.oauth import AsyncGlpiOAuthClient, GlpiOAuthClient
 
 from .conftest import PASSWORD, URL, USER
@@ -56,6 +56,30 @@ def test_ticket_lifecycle(oauth: GlpiOAuthClient, run_id: str) -> None:
 
 def test_software_license_route(oauth: GlpiOAuthClient) -> None:
     assert isinstance(oauth.item("SoftwareLicense").get_all(), list)
+
+
+async def test_download_document(oauth: GlpiOAuthClient, legacy: GlpiAPI, run_id: str, tmp_path) -> None:
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + os.urandom(300_000))
+    did = legacy.upload_document(str(path), f"it-dl-{run_id}")["id"]
+    try:
+        assert oauth.download_document(did, tmp_path / "sync").read_bytes() == path.read_bytes()
+        async with AsyncGlpiOAuthClient(
+            url=URL,
+            client_id=os.environ.get("GLPI_IT_CLIENT_ID"),
+            client_secret=os.environ.get("GLPI_IT_CLIENT_SECRET"),
+            username=USER,
+            password=PASSWORD,
+            api_version=oauth.api_version,
+        ) as api:
+            copy = await api.download_document(did, tmp_path / "async")
+        assert copy.read_bytes() == path.read_bytes()
+        with pytest.raises(GlpiAPIError, match="download_document"):
+            oauth.item(f"Management/Document/{did}/Download").get_all()
+        with pytest.raises(GlpiNotFoundError):
+            oauth.download_document(99999999, tmp_path / "missing")
+    finally:
+        legacy.document.delete({"id": did}, force_purge=True)
 
 
 async def test_async_client(oauth: GlpiOAuthClient, glpi_version, many_locations: int) -> None:

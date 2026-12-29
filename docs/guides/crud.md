@@ -183,6 +183,13 @@ doc = api.upload_document("/tmp/report.pdf", "Monthly report")
 print(doc["id"])
 ```
 
+Download the file of a Document (all clients). The file is streamed to disk, and
+an existing file is replaced only when the download completes:
+
+```python
+api.download_document(doc["id"], "/tmp/copy.pdf")
+```
+
 ---
 
 ## Session utilities
