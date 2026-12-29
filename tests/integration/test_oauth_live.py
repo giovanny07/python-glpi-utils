@@ -35,6 +35,7 @@ def test_pagination_past_default_limit(oauth: GlpiOAuthClient, many_locations: i
 
 def test_get_all_translates_range(oauth: GlpiOAuthClient, many_locations: int) -> None:
     assert len(oauth.location.get_all(range="0-9")) == 10
+    assert len(oauth.location.search(range="0-9")) == 10
 
 
 def test_ticket_lifecycle(oauth: GlpiOAuthClient, run_id: str) -> None:
@@ -48,8 +49,9 @@ def test_ticket_lifecycle(oauth: GlpiOAuthClient, run_id: str) -> None:
         assert [t["id"] for t in oauth.search("Ticket", filter=f"name=={name}-upd")] == [tid]
     finally:
         oauth.delete_item("Ticket", {"id": tid}, force_purge=True)
-    with pytest.raises(GlpiNotFoundError):  # purged, not in the trash
+    with pytest.raises(GlpiNotFoundError) as ctx:  # purged, not in the trash
         oauth.get_item("Ticket", tid)
+    assert ctx.value.error_code == "ERROR_ITEM_NOT_FOUND"
 
 
 def test_software_license_route(oauth: GlpiOAuthClient) -> None:

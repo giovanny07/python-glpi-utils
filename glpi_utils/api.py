@@ -133,10 +133,12 @@ def _flatten_search_params(params: dict[str, Any]) -> dict[str, Any]:
             for sub_key, value in crit.items():
                 flat[f"{key}[{i}][{sub_key}]"] = value
 
-    forcedisplay = params.pop("forcedisplay", None)
-    if forcedisplay:
-        for i, field in enumerate(forcedisplay):
-            flat[f"forcedisplay[{i}]"] = field
+    for key in ("forcedisplay", "sort", "order"):
+        value = params.pop(key, None)
+        if isinstance(value, (str, int)):
+            flat[key] = value
+        elif value is not None:
+            flat.update({f"{key}[{i}]": v for i, v in enumerate(value)})
 
     flat.update(params)
     return flat
@@ -491,7 +493,7 @@ class GlpiAPI:
         self._request(
             "POST",
             "changeActiveEntities",
-            json={"entities_id": entity_id, "is_recursive": int(is_recursive)},
+            json={"entities_id": entity_id, "is_recursive": is_recursive},  # GLPI refuses 0/1 here
         )
 
     def get_full_session(self) -> dict[str, Any]:
@@ -764,12 +766,15 @@ class GlpiAPI:
                 "uploadManifest": (None, manifest, "application/json"),
                 "filename[0]": (fp.name, fh),
             }
-            response = self._http.post(
-                url, headers=headers,
-                files=files,
-                verify=self._verify_ssl,
-                timeout=self._timeout,
-            )
+            try:
+                response = self._http.post(
+                    url, headers=headers,
+                    files=files,
+                    verify=self._verify_ssl,
+                    timeout=self._timeout,
+                )
+            except requests.exceptions.RequestException as exc:
+                raise GlpiConnectionError(f"Cannot reach GLPI at {self._url}: {exc}") from exc
         _raise_for_glpi_error(response)
         return response.json()
 

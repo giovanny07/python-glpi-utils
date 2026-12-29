@@ -19,6 +19,35 @@ def test_session_helpers(legacy: GlpiAPI) -> None:
     assert legacy.get_my_profiles()
     assert legacy.get_my_entities()
     assert "glpiID" in legacy.get_full_session()
+    legacy.set_active_profile(legacy.get_my_profiles()[0]["id"])
+    legacy.set_active_entity(0, is_recursive=True)
+    assert legacy.get_active_entities()["id"] == 0
+
+
+def test_search_applies_every_sort_key(legacy: GlpiAPI, run_id: str) -> None:
+    name = f"it-sort-{run_id}"
+    ids = [
+        legacy.ticket.create({"name": f"{name}-{n}", "content": "x", "urgency": u})["id"]
+        for n, u in (("a", 2), ("b", 2), ("c", 4))
+    ]
+    try:
+        found = legacy.ticket.search(
+            criteria=[{"field": 1, "searchtype": "contains", "value": name}],
+            forcedisplay=[1, 10], sort=[10, 1], order=["ASC", "DESC"],
+        )
+        assert [row["1"][-1] for row in found["data"]] == ["b", "a", "c"]
+    finally:
+        legacy.ticket.delete([{"id": i} for i in ids], force_purge=True)
+
+
+def test_upload_document(legacy: GlpiAPI, run_id: str, tmp_path) -> None:
+    path = tmp_path / "ñ file.txt"
+    path.write_text(run_id)
+    did = legacy.upload_document(str(path), f"it-{run_id}")["id"]
+    try:
+        assert legacy.document.get(did)["filename"] == path.name
+    finally:
+        legacy.document.delete({"id": did}, force_purge=True)
 
 
 @pytest.mark.parametrize("page_size", [7, 50])

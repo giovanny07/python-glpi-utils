@@ -7,7 +7,7 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
-## [Unreleased]
+## [2.0.2] – 2026-12-29
 
 ### Fixed
 
@@ -34,6 +34,17 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
   from a proxy), like the sync clients. `TimeoutError` and `JSONDecodeError`
   used to leak. A non-JSON or empty reply from the token endpoint raises
   `GlpiAuthError` in both OAuth2 clients.
+- **`set_active_entity()` works.** It sent `is_recursive` as `0`/`1`, which
+  GLPI refuses with 400.
+- **`search(sort=[...], order=[...])` on the legacy clients applies every sort
+  key**, not only the last one.
+- **`search(range="a-b")` on the OAuth2 clients is translated to
+  `start`/`limit`**, as in `get_all()`. It was ignored.
+- **`error_code` on the OAuth2 clients is GLPI's identifier**, for example
+  `ERROR_ITEM_NOT_FOUND`, as documented. It was the HTTP status as text
+  (`"404"`); code comparing against that must use `status_code`.
+- **`upload_document()` raises `GlpiConnectionError`** on network failures and
+  timeouts instead of leaking `requests` exceptions.
 
 ### Added
 

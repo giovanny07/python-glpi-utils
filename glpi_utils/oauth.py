@@ -292,7 +292,8 @@ def _raise_for_oauth_error(status: int, body: Any, text: str = "") -> None:
         return
 
     if isinstance(body, dict):
-        error_code = body.get("error", str(status))
+        # GLPI's own errors carry the identifier in "status", OAuth2 ones in "error".
+        error_code = str(body.get("error") or body.get("status") or status)
         message = body.get("message") or body.get("error_description", text)
     elif isinstance(body, list) and len(body) >= 2:
         error_code, message = str(body[0]), str(body[1])
@@ -673,9 +674,12 @@ class GlpiOAuthClient:
     def search(self, itemtype: str, filter: Optional[str] = None, **kwargs: Any) -> list[Any]:
         """Search a collection with an RSQL *filter*, e.g. ``"name=like=*srv*;status.id==1"``.
 
-        Extra kwargs (``start``, ``limit``, ``sort``) are passed as query parameters.
+        Extra kwargs (``start``, ``limit``, ``sort``) are passed as query parameters;
+        ``range="a-b"`` is translated to ``start``/``limit``.
         """
         params = _boolify_params(kwargs)
+        if "range" in params:
+            params = _page_params(params, DEFAULT_PAGE_SIZE)
         if filter:
             params["filter"] = filter
         return self._request("GET", _hl_route(itemtype), params=params)
@@ -1013,6 +1017,8 @@ class AsyncGlpiOAuthClient:
 
     async def search(self, itemtype: str, filter: Optional[str] = None, **kwargs: Any) -> list[Any]:
         params = _boolify_params(kwargs)
+        if "range" in params:
+            params = _page_params(params, DEFAULT_PAGE_SIZE)
         if filter:
             params["filter"] = filter
         return await self._request("GET", _hl_route(itemtype), params=params)

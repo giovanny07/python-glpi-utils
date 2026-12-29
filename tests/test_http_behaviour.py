@@ -20,6 +20,7 @@ from glpi_utils import (
     GlpiAPIError,
     GlpiAuthError,
     GlpiConnectionError,
+    GlpiNotFoundError,
     GlpiOAuthClient,
 )
 
@@ -46,6 +47,8 @@ class _Handler(BaseHTTPRequestHandler):
             return
         elif "Slow" in self.path:
             time.sleep(0.6)
+        elif "Missing" in self.path:
+            status, body = 404, b'{"status": "ERROR_ITEM_NOT_FOUND", "title": "Not found", "detail": null}'
         elif "Partial" in self.path:
             status, body = 207, json.dumps(["ERROR_GLPI_PARTIAL_ADD", PARTIAL]).encode()
         try:
@@ -173,3 +176,51 @@ def test_refresh_reuses_credentials_given_to_authenticate(server, cls):
     tokens = [parse_qs(sent) for _, path, sent in server.seen if path.endswith("/token")]
     assert [t["grant_type"] for t in tokens] == [["password"], ["password"]]
     assert tokens[1]["username"] == ["user"]
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+@pytest.mark.parametrize("recursive", [True, False])
+def test_set_active_entity_sends_a_json_boolean(server, cls, recursive):
+    # GLPI answers 400 when is_recursive is 0/1.
+    call(cls, server, "set_active_entity", 3, is_recursive=recursive)
+    assert json.loads(server.seen[-1][2])["is_recursive"] is recursive
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_search_sends_every_sort_key(server, cls):
+    call(cls, server, "search", "Ticket", sort=[10, 1], order=["ASC", "DESC"])
+    query = parse_qs(urlsplit(server.seen[-1][1]).query)
+    assert query == {"sort[0]": ["10"], "sort[1]": ["1"], "order[0]": ["ASC"], "order[1]": ["DESC"]}
+
+
+@pytest.mark.parametrize("cls", LEGACY)
+def test_search_keeps_a_single_sort_key(server, cls):
+    call(cls, server, "search", "Ticket", sort=10, order="ASC", forcedisplay=None)
+    assert parse_qs(urlsplit(server.seen[-1][1]).query) == {"sort": ["10"], "order": ["ASC"]}
+
+
+@pytest.mark.parametrize("cls", OAUTH)
+@pytest.mark.parametrize("kwargs, query", [
+    ({"range": "10-29"}, {"start": ["10"], "limit": ["20"]}),
+    ({}, {}),
+    ({"limit": 5}, {"limit": ["5"]}),
+])
+def test_oauth_search_translates_range(server, cls, kwargs, query):
+    call(cls, server, "search", "Ticket", **kwargs)
+    assert parse_qs(urlsplit(server.seen[-1][1]).query) == query
+
+
+@pytest.mark.parametrize("cls", OAUTH)
+def test_oauth_error_code_is_the_glpi_identifier(server, cls):
+    with pytest.raises(GlpiNotFoundError) as ctx:
+        call(cls, server, "get_item", "Missing", 1)
+    assert ctx.value.error_code == "ERROR_ITEM_NOT_FOUND"
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:1", None], ids=["refused", "timeout"])
+def test_upload_document_network_failure_raises_connection_error(server, tmp_path, url):
+    path = tmp_path / "a.txt"
+    path.write_text("x")
+    api = GlpiAPI(url=url or f"http://127.0.0.1:{server.server_port}/Slow", timeout=0.2)
+    with pytest.raises(GlpiConnectionError):
+        api.upload_document(str(path))
