@@ -12,7 +12,7 @@ jobs:
     steps:
       # Run the checker from the base branch, never from the PR itself:
       # a PR could otherwise edit check_dco.py to pass.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 0

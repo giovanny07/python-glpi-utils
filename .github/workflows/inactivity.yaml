@@ -1,0 +1,27 @@
+name: Inactivity warning
+
+# GitHub disables scheduled workflows after 60 days without repository
+# activity, and Integration then stops without notice. This run fails from
+# day 45, so GitHub emails the maintainer while there is time to act.
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Days since the last commit
+        run: |
+          days=$(( ($(date +%s) - $(git log -1 --format=%ct)) / 86400 ))
+          echo "Last commit on this branch: $days days ago"
+          if [ "$days" -ge 45 ]; then
+            echo "::error::No commits for $days days. GitHub disables the weekly Integration run at 60: push a commit, or re-enable it later with 'gh workflow enable integration.yaml'."
+            exit 1
+          fi
