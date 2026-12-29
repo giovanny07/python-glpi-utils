@@ -44,7 +44,7 @@ from .logger import EmptyHandler, SensitiveFilter
 from .oauth import AsyncGlpiOAuthClient, GlpiOAuthClient
 from .version import GLPIVersion
 
-__version__ = "2.1.0"
+__version__ = "2.2.0"
 
 __all__ = [
     # Clients

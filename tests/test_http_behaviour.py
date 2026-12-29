@@ -83,6 +83,16 @@ class _Handler(BaseHTTPRequestHandler):
                 body = b""
             else:
                 body = json.dumps([{"id": i} for i in ids]).encode()
+        elif self.path.endswith("/GraphQL"):
+            query = json.loads(sent)["query"]
+            reply = {"data": {"Ticket": [{"id": 1}]}}
+            if "nope" in query:  # GLPI answers 200 to an invalid query
+                reply = {"errors": [{"message": 'Cannot query field "nope"'}, {"message": "and more"}]}
+            elif "secret" in query:  # the rest of the data still comes
+                reply["errors"] = [{"message": "denied"}]
+            elif "crash" in query:  # GLPI hides its own failures
+                reply = []
+            body = json.dumps(reply).encode()
         elif "Bulk" in self.path:
             items = json.loads(sent)["input"]
             if any(i["name"] == "drop" for i in items):
@@ -397,3 +407,40 @@ def test_get_multiple_items_fails_if_one_is_missing(server, cls, item, error):
 def test_list_search_options(server, cls):
     call(cls, server, "list_search_options", "Ticket", raw=True)
     assert server.seen[-1][:2] == ("GET", "/apirest.php/listSearchOptions/Ticket?raw=1")
+
+
+@pytest.mark.parametrize("cls", OAUTH)
+def test_remove_team_member_sends_the_member_in_the_body(server, cls):
+    call(cls, server, "remove_team_member", "Ticket", 7, "User", 2, "assigned")
+    method, path, sent = server.seen[-1]
+    assert (method, path) == ("DELETE", "/api.php/Assistance/Ticket/7/TeamMember")
+    assert json.loads(sent) == {"type": "User", "id": 2, "role": "assigned"}
+
+
+@pytest.mark.parametrize("cls", OAUTH)
+def test_graphql_returns_the_whole_answer(server, cls):
+    assert call(cls, server, "graphql", "{ Ticket { id } }") == {"data": {"Ticket": [{"id": 1}]}}
+    partial = call(cls, server, "graphql", "{ Ticket { id secret } }")
+    assert partial["data"] and partial["errors"] == [{"message": "denied"}]
+
+
+@pytest.mark.parametrize("cls", OAUTH)
+@pytest.mark.parametrize("query, message", [("{ nope }", 'field "nope"; and more'), ("{ crash }", "no data")])
+def test_graphql_without_data_raises(server, cls, query, message):
+    with pytest.raises(GlpiAPIError, match=message):
+        call(cls, server, "graphql", query)
+
+
+@pytest.mark.parametrize("cls", OAUTH)
+@pytest.mark.parametrize("user", [("user", "pass"), ()])
+def test_scope_is_sent_in_the_token_request(server, cls, user):
+    api = cls(url=f"http://127.0.0.1:{server.server_port}", client_id="app", client_secret="s", scope="api graphql")
+    if cls is GlpiOAuthClient:
+        api.authenticate(*user)
+    else:
+        async def run():
+            async with api:
+                await api.authenticate(*user)
+
+        asyncio.run(run())
+    assert parse_qs(server.seen[-1][2])["scope"] == ["api graphql"]
