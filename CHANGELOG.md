@@ -7,6 +7,21 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ---
 
+## [Unreleased]
+
+### Fixed
+
+- **`GlpiOAuthClient` / `AsyncGlpiOAuthClient` reject lists with a clear
+  `ValueError`** in `create_item`, `update_item`, `delete_item` and
+  `add_sub_item`, before sending anything. The High-Level API has no bulk
+  endpoints: GLPI answered 201 to a list in `create_item` and created a single
+  empty item (HL API 2.3 and 3.0, checked on GLPI 11.0.9 and 12.0.0), while
+  `update_item` and `delete_item` failed with a misleading 404. An item without
+  `"id"` in `update_item` / `delete_item` now also raises `ValueError` instead
+  of that 404. Bulk operations still work on the legacy clients.
+
+---
+
 ## [2.0.1] – 2026-10-13
 
 No behaviour changes from 2.0.0 (type annotations and import order only). This

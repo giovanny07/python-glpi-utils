@@ -142,6 +142,10 @@ followups = api.ticket.get_sub_items(new["id"], "ITILFollowup")
 api.item("Assets/Socket").get_all()
 ```
 
+`create`, `update`, `delete` and `add_sub_item` take one item (a dict) per call.
+The HL API has no bulk endpoints, so a list raises `ValueError`; loop over the
+items, or use `GlpiAPI` for bulk operations.
+
 ---
 
 ## API versions (GLPI 12)

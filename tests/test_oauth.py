@@ -673,5 +673,42 @@ class TestGlpiOAuthClientHLSemantics(unittest.TestCase):
         self.assertIn("Assistance/Ticket/5/Timeline/Followup", url)
 
 
+# ──────────────────────────────────────────────────────────────────────────────
+# Bulk input is rejected (the HL API has no bulk endpoints)
+# ──────────────────────────────────────────────────────────────────────────────
+
+_REJECTED_WRITES = [
+    ("create_item", ("Ticket", [{"name": "A"}, {"name": "B"}]), "one item per call"),
+    ("create_item", ("Ticket", []), "one item per call"),
+    ("update_item", ("Ticket", [{"id": 1, "name": "A"}]), "one item per call"),
+    ("delete_item", ("Ticket", [{"id": 1}]), "one item per call"),
+    ("add_sub_item", ("Ticket", 1, "ITILFollowup", [{"content": "A"}]), "one item per call"),
+    ("update_item", ("Ticket", {"name": "A"}), "'id'"),
+    ("delete_item", ("Ticket", {"name": "A"}), "'id'"),
+]
+
+
+@pytest.mark.parametrize("api_version", [None, "2.3", "3.0"])
+@pytest.mark.parametrize("method, args, message", _REJECTED_WRITES)
+def test_oauth_rejects_bulk_input_before_sending(api_version, method, args, message):
+    # GLPI answers 201 to a POSTed list and creates one empty item.
+    api = GlpiOAuthClient(url="https://glpi.example.com", api_version=api_version)
+    api._token.store("tok", 3600)
+    with patch("requests.Session.request") as mock_req:
+        with pytest.raises(ValueError, match=message):
+            getattr(api, method)(*args)
+    mock_req.assert_not_called()
+
+
+@pytest.mark.parametrize("method, args, message", _REJECTED_WRITES)
+async def test_async_oauth_rejects_bulk_input_before_sending(method, args, message):
+    api = AsyncGlpiOAuthClient(url="https://glpi.example.com")
+    api._token.store("tok", 3600)
+    with patch("aiohttp.ClientSession.request") as mock_req:
+        with pytest.raises(ValueError, match=message):
+            await getattr(api, method)(*args)
+    mock_req.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
