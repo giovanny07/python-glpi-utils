@@ -211,6 +211,22 @@ def _page_params(params: dict[str, Any], page_size: int) -> dict[str, Any]:
     out.setdefault("limit", page_size)
     return out
 
+
+def _require_single_item(input_data: Any, needs_id: bool = False) -> None:
+    """Raise ``ValueError`` unless *input_data* is one item (a dict).
+
+    The HL API has no bulk endpoints: GLPI answers 201 to a POSTed list and
+    creates a single empty item.
+    """
+    if not isinstance(input_data, dict):
+        raise ValueError(
+            f"The High-Level API takes one item per call (a dict), got {type(input_data).__name__}. "
+            "Loop over the items, or use GlpiAPI / AsyncGlpiAPI (legacy API) for bulk operations."
+        )
+    if needs_id and "id" not in input_data:
+        raise ValueError("The item must contain an 'id' key.")
+
+
 log = logging.getLogger(__name__)
 log.addHandler(EmptyHandler())
 log.addFilter(SensitiveFilter())
@@ -653,27 +669,20 @@ class GlpiOAuthClient:
         return self._request("GET", _hl_route(itemtype), params=params)
 
     def create_item(self, itemtype: str, input_data: Any, **kwargs: Any) -> Any:
-        """Create one or several items."""
+        """Create one item. A list raises ``ValueError``: the HL API has no bulk create."""
         # HL API v2: POST body is the object directly, no {input:} wrapper
-        if isinstance(input_data, dict):
-            body = dict(input_data)
-            body.update(kwargs)
-        else:
-            body = input_data
+        _require_single_item(input_data)
+        body = dict(input_data)
+        body.update(kwargs)
         return self._request("POST", _hl_route(itemtype), json=body)
 
     def update_item(self, itemtype: str, input_data: Any, **kwargs: Any) -> list[Any]:
-        """Update one or several items."""
-        # HL API v2: PUT /{route}/{id} with fields in body (no wrapper)
-        if isinstance(input_data, dict) and "id" in input_data:
-            item_id = input_data["id"]
-            body = {k: v for k, v in input_data.items() if k != "id"}
-            body.update(kwargs)
-            return self._request("PATCH", f"{_hl_route(itemtype)}/{item_id}", json=body)
-        # Fallback for list input (bulk) - not natively supported in HL API
-        payload: dict[str, Any] = {"input": input_data}
-        payload.update(kwargs)
-        return self._request("PATCH", _hl_route(itemtype), json=payload)
+        """Update one item; the dict must contain an ``"id"`` key. A list raises ``ValueError``."""
+        # HL API v2: PATCH /{route}/{id} with fields in body (no wrapper)
+        _require_single_item(input_data, needs_id=True)
+        body = {k: v for k, v in input_data.items() if k != "id"}
+        body.update(kwargs)
+        return self._request("PATCH", f"{_hl_route(itemtype)}/{input_data['id']}", json=body)
 
     def delete_item(
         self,
@@ -682,13 +691,10 @@ class GlpiOAuthClient:
         force_purge: bool = False,
         history: bool = True,
     ) -> list[Any]:
-        """Delete one or several items."""
+        """Delete one item; the dict must contain an ``"id"`` key. A list raises ``ValueError``."""
         # HL API v2: DELETE /{route}/{id}
-        if isinstance(input_data, dict) and "id" in input_data:
-            item_id = input_data["id"]
-            return self._request("DELETE", f"{_hl_route(itemtype)}/{item_id}")
-        payload: dict[str, Any] = {"input": input_data}
-        return self._request("DELETE", _hl_route(itemtype), json=payload)
+        _require_single_item(input_data, needs_id=True)
+        return self._request("DELETE", f"{_hl_route(itemtype)}/{input_data['id']}")
 
     def get_sub_items(
         self, itemtype: str, item_id: int, sub_itemtype: str, **kwargs: Any
@@ -702,6 +708,7 @@ class GlpiOAuthClient:
     ) -> dict[str, Any]:
         """Add a sub-item to a parent resource."""
         # HL API v2: body is the object directly, no {"input":...} wrapper
+        _require_single_item(input_data)
         body = dict(input_data)
         body.update(kwargs)
         return self._request("POST", f"{_hl_route(itemtype)}/{item_id}/{_hl_subitem_route(sub_itemtype)}", json=body)
@@ -1008,30 +1015,22 @@ class AsyncGlpiOAuthClient:
         return await self._request("GET", _hl_route(itemtype), params=params)
 
     async def create_item(self, itemtype: str, input_data: Any, **kwargs: Any) -> Any:
-        if isinstance(input_data, dict):
-            body = dict(input_data)
-            body.update(kwargs)
-        else:
-            body = input_data
+        _require_single_item(input_data)
+        body = dict(input_data)
+        body.update(kwargs)
         return await self._request("POST", _hl_route(itemtype), json=body)
 
     async def update_item(self, itemtype: str, input_data: Any, **kwargs: Any) -> list[Any]:
-        if isinstance(input_data, dict) and "id" in input_data:
-            item_id = input_data["id"]
-            body = {k: v for k, v in input_data.items() if k != "id"}
-            body.update(kwargs)
-            return await self._request("PATCH", f"{_hl_route(itemtype)}/{item_id}", json=body)
-        payload: dict[str, Any] = {"input": input_data}
-        payload.update(kwargs)
-        return await self._request("PATCH", _hl_route(itemtype), json=payload)
+        _require_single_item(input_data, needs_id=True)
+        body = {k: v for k, v in input_data.items() if k != "id"}
+        body.update(kwargs)
+        return await self._request("PATCH", f"{_hl_route(itemtype)}/{input_data['id']}", json=body)
 
     async def delete_item(
         self, itemtype: str, input_data: Any, force_purge: bool = False, history: bool = True
     ) -> list[Any]:
-        if isinstance(input_data, dict) and "id" in input_data:
-            item_id = input_data["id"]
-            return await self._request("DELETE", f"{_hl_route(itemtype)}/{item_id}")
-        return await self._request("DELETE", _hl_route(itemtype), json={"input": input_data})
+        _require_single_item(input_data, needs_id=True)
+        return await self._request("DELETE", f"{_hl_route(itemtype)}/{input_data['id']}")
 
     async def get_sub_items(self, itemtype: str, item_id: int, sub_itemtype: str, **kwargs: Any) -> list[Any]:
         path = f"{_hl_route(itemtype)}/{item_id}/{_hl_subitem_route(sub_itemtype)}"
@@ -1040,6 +1039,7 @@ class AsyncGlpiOAuthClient:
     async def add_sub_item(
         self, itemtype: str, item_id: int, sub_itemtype: str, input_data: dict[str, Any], **kwargs: Any
     ) -> dict[str, Any]:
+        _require_single_item(input_data)
         body = dict(input_data)
         body.update(kwargs)
         path = f"{_hl_route(itemtype)}/{item_id}/{_hl_subitem_route(sub_itemtype)}"

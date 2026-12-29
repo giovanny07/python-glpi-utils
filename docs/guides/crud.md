@@ -2,6 +2,11 @@
 
 All clients expose the same set of methods. Examples use the sync `GlpiAPI` but the interface is identical for `AsyncGlpiAPI` and the OAuth2 clients (just add `await`).
 
+!!! warning "Bulk operations are legacy API only"
+    Passing a list to `create`, `update` or `delete` works with `GlpiAPI` and
+    `AsyncGlpiAPI`. The High-Level API has no bulk endpoints, so the OAuth2
+    clients raise `ValueError` for a list: loop over the items instead.
+
 ## Item-type accessors
 
 Access any GLPI item type as an attribute:
